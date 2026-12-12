@@ -27,6 +27,12 @@ const els = {
   policyNote: $('policy-note'),
   sites: $('sites'),
   sitesEmpty: $('sites-empty'),
+  setup: $('setup'),
+  setupLede: $('setup-lede'),
+  setupDetail: $('setup-detail'),
+  setupCopy: $('setup-copy'),
+  setupCmd: $('setup-cmd'),
+  setupRecheck: $('setup-recheck'),
 };
 
 // Tell the worker the panel is open. It uses this to decide whether a queued
@@ -108,10 +114,74 @@ function setPauseButton(which) {
   els.pause.dataset.action = which;
 }
 
+/**
+ * What the bridge says, in the terms the panel needs: connected or not, and if
+ * not, which of the setup steps is missing.
+ *
+ * The daemon may be absent, present but not listening, or listening and refusing
+ * our signature. Those are three different things to do something about, so they
+ * are three different sentences.
+ */
+const BRIDGE_COPY = {
+  'no-host': {
+    lede: 'The extension is installed. It needs a small program on this computer to relay to your agent, and that program is not registered yet.',
+    detail: 'The native messaging host is missing, which is what the installer writes.',
+  },
+  'no-secret': {
+    lede: 'The relay is installed but did not hand over a pairing secret, so the extension cannot sign its requests yet.',
+    detail: 'Re-run the installer. If it keeps failing, the host manifest may point at a missing file.',
+  },
+  unreachable: {
+    lede: 'The relay is installed, but nothing is listening on its port. The daemon is not running.',
+    detail: 'Start it with the command below and this panel updates on its own.',
+  },
+  unauthorized: {
+    lede: 'The daemon answered and refused this extension. The pairing secret on the two sides does not match.',
+    detail: 'Re-run the installer so both sides are given the same secret.',
+  },
+  unknown: {
+    lede: 'This extension is the hands. The agent is a program on your computer, and the two are not talking yet.',
+    detail: '',
+  },
+};
+
+function bridgeHealth() {
+  const bridge = status.bridge ?? {};
+  const health = bridge.health ?? {};
+  if (health.state === 'ok') return { ok: true, state: 'ok', detail: null };
+  // A stored secret with a stopped loop has not been tried yet; treat that as
+  // unknown rather than as a failure, so a fresh install does not flash an error.
+  return { ok: false, state: health.state ?? 'unknown', detail: health.detail ?? null };
+}
+
+function renderSetup() {
+  const bridge = status.bridge ?? {};
+  const health = bridgeHealth();
+  els.setup.hidden = health.ok;
+
+  if (health.ok) return;
+
+  const copy = BRIDGE_COPY[health.state] ?? BRIDGE_COPY.unknown;
+  els.setupLede.textContent = copy.lede;
+  els.setupDetail.textContent = health.detail ? `${copy.detail} (${health.detail})`.trim() : copy.detail;
+
+  // Step one already happened if a secret exists: the relay is on this machine.
+  const relayInstalled = Boolean(bridge.hasSecret);
+  const steps = els.setup.querySelectorAll('.steps li');
+  if (steps[0]) steps[0].dataset.done = relayInstalled ? '1' : '0';
+  if (steps[2]) steps[2].dataset.done = '0';
+  // Step one is done once a secret exists, so the command switches to the one
+  // thing still missing instead of repeating an install that already happened.
+  els.setupCmd.textContent = relayInstalled
+    ? 'node daemon/mcp/server.mjs'
+    : 'git clone https://github.com/vuvv-dev/chrome-agent-shell && cd chrome-agent-shell && sh install.sh';
+}
+
 function renderStatus() {
   const paused = status.paused;
   const hasTarget = Boolean(status.target);
   const running = !paused && hasTarget && status.state === 'HELD';
+  const connected = bridgeHealth().ok;
 
   // The dot has to match the words beside it.
   //
@@ -126,10 +196,14 @@ function renderStatus() {
     els.status.textContent = 'Paused, agent still connected';
   } else if (running) {
     els.status.textContent = 'Agent is controlling this tab';
+  } else if (!connected) {
+    // "Connected" was a claim about the extension being alive, which is not what
+    // the person needs to know. Say the thing that is missing instead.
+    els.status.textContent = 'No agent connected';
   } else if (hasTarget) {
-    els.status.textContent = 'Connected, idle';
+    els.status.textContent = 'Agent connected, idle';
   } else {
-    els.status.textContent = 'Connected, no tab selected';
+    els.status.textContent = 'Agent connected, no tab selected';
   }
   setPauseButton(paused ? 'resume' : 'pause');
   els.pause.dataset.action = paused ? 'resume' : 'pause';
@@ -309,8 +383,32 @@ els.optOrigin.addEventListener('change', () =>
   togglePolicy({ originAutoAllow: !els.optOrigin.checked }),
 );
 
+els.setupCopy?.addEventListener('click', async () => {
+  const text = els.setupCmd.textContent ?? '';
+  try {
+    await navigator.clipboard.writeText(text);
+    els.setupCopy.textContent = 'Copied';
+    setTimeout(() => {
+      els.setupCopy.textContent = 'Copy';
+    }, 1400);
+  } catch {
+    // Clipboard access can be refused in a panel; the command is selectable anyway.
+    els.setupCopy.textContent = 'Select it';
+  }
+});
+
+els.setupRecheck?.addEventListener('click', async () => {
+  els.setupRecheck.disabled = true;
+  els.setupRecheck.textContent = 'Checking';
+  await call({ type: 'bridge-recheck' }).catch(() => null);
+  await refresh();
+  els.setupRecheck.disabled = false;
+  els.setupRecheck.textContent = 'Check again';
+});
+
 function render() {
   renderStatus();
+  renderSetup();
   renderPolicy();
   renderPlan();
   renderLog();

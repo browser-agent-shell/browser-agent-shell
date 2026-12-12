@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Set up chrome-agent-shell</title>
+    <link rel="stylesheet" href="panel.css" />
+    <link rel="stylesheet" href="setup.css" />
+  </head>
+  <body class="doc">
+    <h1>Set up chrome-agent-shell</h1>
+
+    <p class="lede">
+      This extension is the hands: it can click, type and read inside your browser.
+      The thinking happens in an agent program on your computer, and the two talk
+      over a small local daemon. The extension alone can do nothing, which is why
+      it looks idle until you finish these steps.
+    </p>
+
+    <h2>What you need</h2>
+    <ul>
+      <li>Chrome 136 or newer. This extension is already installed.</li>
+      <li>Node 22 or newer, for the daemon.</li>
+      <li>An MCP client, such as Claude Code.</li>
+    </ul>
+
+    <h2>1. Check Node</h2>
+    <p>In a terminal:</p>
+    <pre><code>node --version</code></pre>
+    <p>
+      It must print <code>v22</code> or higher. If you do not have Node, install it
+      from <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>.
+    </p>
+
+    <h2>2. Install the daemon</h2>
+    <pre><code>git clone https://github.com/vuvv-dev/chrome-agent-shell
+cd chrome-agent-shell
+sh install.sh</code></pre>
+    <p>
+      No package on npm yet, so this is the command that exists today. It is a short
+      script you can read first, and <code>sh install.sh --dry-run</code> prints
+      every file it would write without writing any.
+    </p>
+    <p>That command does three things and nothing else:</p>
+    <ul>
+      <li>installs the daemon package on your machine;</li>
+      <li>
+        writes a native messaging host manifest, which is the only way an extension
+        is allowed to start a local program;
+      </li>
+      <li>generates a pairing secret that both sides use to sign requests.</li>
+    </ul>
+    <p>
+      It does not touch your Chrome profile, your tabs or your bookmarks. To see
+      exactly what it would write first, add <code>--dry-run</code>.
+    </p>
+
+    <h2>3. Start the daemon</h2>
+    <pre><code>node daemon/mcp/server.mjs</code></pre>
+    <p>
+      Leave it running. The extension polls it, so the panel changes by itself the
+      moment it answers. You can press <strong>Check again</strong> in the side panel
+      instead of reloading the extension.
+    </p>
+
+    <h2>4. Point your MCP client at it</h2>
+    <p>For Claude Code, add the server once:</p>
+    <pre><code>claude mcp add chrome-agent-shell -- node /path/to/daemon/mcp/server.mjs</code></pre>
+    <p>
+      Other clients take the same shape: a stdio command that starts
+      <code>daemon/mcp/server.mjs</code>. There is no port to open and no URL to
+      paste.
+    </p>
+
+    <h2>When it still says "no agent"</h2>
+    <p>Each message names a different missing piece:</p>
+
+    <dl class="states">
+      <dt>The native messaging host is missing</dt>
+      <dd>
+        The installer did not finish, or it wrote the manifest for a different
+        browser than the one you are using. Re-run
+        <code>sh install.sh</code> and restart Chrome.
+      </dd>
+
+      <dt>The relay is installed but nothing is listening</dt>
+      <dd>
+        The daemon is not running. Start it with
+        <code>node daemon/mcp/server.mjs</code> and leave that terminal open.
+      </dd>
+
+      <dt>The daemon refused this extension</dt>
+      <dd>
+        The two sides have different secrets, usually because the installer ran
+        twice or Chrome was reinstalled. Re-run the installer so both get the same
+        one.
+      </dd>
+    </dl>
+
+    <h2>What the agent can see</h2>
+    <p>
+      Everything it does is visible: a border around the tab it is working on, a
+      cursor where it is about to click, and a panel that lists each action. Your
+      own mouse always wins. Touch the page while the agent is acting and it stops
+      within about a tenth of a second and says so.
+    </p>
+    <p>
+      It cannot type passwords, one-time codes or card numbers. Those fields are
+      refused, with no override. It only touches sites you grant, and it can only
+      close tabs it opened itself.
+    </p>
+
+    <h2>Uninstall</h2>
+    <pre><code>sh install.sh --uninstall</code></pre>
+    <p>
+      That removes the native messaging host and the daemon. Removing the extension
+      from Chrome removes the rest.
+    </p>
+
+    <p class="foot-note">
+      The daemon listens on loopback only, and every request carries a signature
+      over its body. A local program without the secret cannot drive the agent, and
+      cannot unpause it either.
+    </p>
+  </body>
+</html>

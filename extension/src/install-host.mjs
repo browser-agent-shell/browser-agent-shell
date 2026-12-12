@@ -100,6 +100,7 @@ function parseArgs(argv) {
   const options = { dryRun: false };
   for (const arg of argv) {
     if (arg === '--dry-run') options.dryRun = true;
+    else if (arg === '--uninstall') options.uninstall = true;
     else if (arg.startsWith('--platform=')) options.platform = arg.slice('--platform='.length);
     else if (arg.startsWith('--home=')) options.home = arg.slice('--home='.length);
     else if (arg.startsWith('--host=')) options.host = arg.slice('--host='.length);
@@ -114,7 +115,7 @@ function main(argv) {
   const options = parseArgs(argv);
   if (options.help) {
     process.stdout.write(
-      `Usage: node extension/src/install-host.mjs [--dry-run] [--platform=darwin|linux]\n` +
+      `Usage: node extension/src/install-host.mjs [--dry-run] [--uninstall] [--platform=darwin|linux]\n` +
         `       [--home=<dir>] [--host=<absolute path>] [--extension=<dir>]\n`,
     );
     return;
@@ -134,6 +135,20 @@ function main(argv) {
     process.stdout.write(
       `${JSON.stringify({ dryRun: true, hostName: HOST_NAME, hostPath, manifests }, null, 2)}\n`,
     );
+    return;
+  }
+
+  if (options.uninstall) {
+    // Removing is the same list of paths, so it lives here rather than being
+    // reimplemented in every installer that calls this file.
+    let removed = 0;
+    for (const file of Object.keys(manifests)) {
+      if (!fs.existsSync(file)) continue;
+      fs.rmSync(file);
+      process.stdout.write(`removed ${file}\n`);
+      removed += 1;
+    }
+    if (!removed) process.stdout.write('nothing to remove\n');
     return;
   }
 

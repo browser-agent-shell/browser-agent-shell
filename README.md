@@ -1,5 +1,8 @@
 # chrome-agent-shell
 
+[![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/vuvv-dev)
+[![Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/vovanvu)
+
 An AI agent that drives **your own Chrome**, in your logged-in profile, with a
 visible overlay so you can always see what it is doing and stop it.
 

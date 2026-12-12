@@ -34,25 +34,26 @@ done
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 HOST_NAME="com.chrome_agent_shell"
 
+if [ "$UNINSTALL" = 1 ] && [ "$DRY" = 1 ]; then
+  # A dry run must print, never delete. The uninstall branch removed four real
+  # registrations on this machine before this guard existed.
+  echo "would remove the native messaging host manifests for Chrome, Chromium, Edge and Brave"
+  echo "would remove $HOME/.chrome-agent-shell/native-host.sh"
+  exit 0
+fi
+
 if [ "$UNINSTALL" = 1 ]; then
-  echo "Removing native messaging host manifests"
-  removed=0
-  for f in \
-    "$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/Library/Application Support/Chromium/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/Library/Application Support/Microsoft Edge/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/.config/google-chrome/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/.config/chromium/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/.config/microsoft-edge/NativeMessagingHosts/$HOST_NAME.json" \
-    "$HOME/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/$HOST_NAME.json"
-  do
-    if [ -e "$f" ]; then
-      if [ "$DRY" = 1 ]; then echo "  would remove  $f"; else rm -f "$f"; echo "  removed       $f"; fi
-      removed=$((removed + 1))
-    fi
-  done
-  [ "$removed" = 0 ] && echo "  nothing to remove"
+  NODE_BIN=$(command -v node || true)
+  if [ -n "$NODE_BIN" ] && [ -f "$ROOT/extension/src/install-host.mjs" ]; then
+    # The Node script owns the manifest paths, so removal uses the same list rather
+    # than a second copy that can drift.
+    "$NODE_BIN" "$ROOT/extension/src/install-host.mjs" --uninstall
+  else
+    echo "node not found, so the manifest list cannot be derived; remove these by hand:" >&2
+    echo "  $HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts/$HOST_NAME.json" >&2
+  fi
+  LAUNCHER="$HOME/.chrome-agent-shell/native-host.sh"
+  if [ -e "$LAUNCHER" ]; then rm -f "$LAUNCHER"; echo "removed $LAUNCHER"; fi
   exit 0
 fi
 

@@ -20,6 +20,28 @@ let secretBytes = null;
 let running = false;
 let loopPromise = null;
 
+/**
+ * Why the bridge is or is not working, in the terms a person can act on.
+ *
+ * The panel used to have no way to tell "the daemon is not installed" from "the
+ * daemon is installed and I am talking to it", so it reported "Connected, idle"
+ * in both cases. For someone who installed the extension from a store that is the
+ * worst possible answer: it looks fine, and nothing tells them what is missing.
+ *
+ *   no-host     the native messaging host is not registered on disk
+ *   no-secret   the host answered but could not provision a secret
+ *   unreachable the secret is known but nothing is listening on the port
+ *   unauthorized the daemon is there and refused our signature
+ *   ok          a signed request completed
+ */
+let health = {
+  state: 'unknown',
+  detail: null,
+  lastOkAt: null,
+  lastAttemptAt: null,
+  hostError: null,
+};
+
 const now = () => Date.now();
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -71,7 +93,12 @@ export function isConfigured() {
 }
 
 export function status() {
-  return { ...config, hasSecret: Boolean(secretBytes), running };
+  return {
+    ...config,
+    hasSecret: Boolean(secretBytes),
+    running,
+    health: { ...health },
+  };
 }
 
 function baseUrl() {
@@ -269,6 +296,13 @@ export async function configureFromHost({ hostName = NATIVE_HOST } = {}) {
   const answer = await handshakeWithHost(hostName);
   if (!answer.ok) {
     // Keep any stored configuration working; only report why the host path failed.
+    health = {
+      ...health,
+      state: answer.code === 'HOST_UNAVAILABLE' ? 'no-host' : 'no-secret',
+      detail: String(answer.message ?? answer.code ?? '').slice(0, 300),
+      hostError: { code: answer.code ?? null, message: String(answer.message ?? '').slice(0, 300) },
+      lastAttemptAt: now(),
+    };
     await push({ step: 'native-host-unavailable', code: answer.code, message: answer.message });
     return { ...(await configure({})), source: 'stored', hostError: answer };
   }
@@ -279,6 +313,9 @@ export async function configureFromHost({ hostName = NATIVE_HOST } = {}) {
   });
   void stored;
   const configured = await configure({ port: answer.port, host: answer.host, secretText: answer.secret });
+  // The host answered. Whether the daemon is listening is decided by the first
+  // signed request, not by this.
+  health = { ...health, hostError: null, lastAttemptAt: now() };
   await push({ step: 'native-host-config', port: answer.port });
   return { ...configured, source: 'native-host' };
 }
@@ -295,10 +332,21 @@ export async function start() {
       try {
         await pollOnce();
         failures = 0;
+        health = { state: 'ok', detail: null, lastOkAt: now(), lastAttemptAt: now(), hostError: health.hostError };
         // An MV3 worker can be killed while this awaits; the alarm re-arms it.
         await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 }).catch(() => {});
       } catch (err) {
         failures += 1;
+        const message = String(err?.message ?? err);
+        // The three failures a person can act on differently. A refused signature
+        // is not a connectivity problem, and telling them to install Node again
+        // would be useless advice.
+        const state = /HTTP 40[13]/.test(message)
+          ? 'unauthorized'
+          : /fetch|ECONNREFUSED|Failed to fetch|network/i.test(message)
+            ? 'unreachable'
+            : 'unreachable';
+        health = { ...health, state, detail: message.slice(0, 300), lastAttemptAt: now() };
         if (failures === 1 || failures % 10 === 0) {
           await push({ step: 'bridge-poll-failed', failures, message: String(err?.message ?? err) });
         }

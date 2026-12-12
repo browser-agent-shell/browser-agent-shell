@@ -39,6 +39,50 @@
       </div>
     </section>
 
+    <!-- Shown only while the extension cannot reach an agent. Hidden once a signed
+         request to the daemon has succeeded, so it never takes space from someone
+         who is already working. -->
+    <section class="setup" id="setup" hidden>
+      <h2>Connect an agent</h2>
+      <p class="setup-lede" id="setup-lede">
+        This extension is the hands. The agent is a program on your computer, and
+        the two are not talking yet.
+      </p>
+      <ol class="steps">
+        <li>
+          <span class="step-body">
+            <span class="step-title">Install the daemon</span>
+            <span class="step-note">Requires Node 22 or newer.</span>
+            <code class="cmd" id="setup-cmd">git clone https://github.com/vuvv-dev/chrome-agent-shell &amp;&amp; cd chrome-agent-shell &amp;&amp; sh install.sh</code>
+          </span>
+          <button class="btn btn-mini" type="button" id="setup-copy">Copy</button>
+        </li>
+        <li>
+          <span class="step-body">
+            <span class="step-title">Point your MCP client at it</span>
+            <span class="step-note">Claude Code, or any client that speaks MCP.</span>
+          </span>
+        </li>
+        <li>
+          <span class="step-body">
+            <span class="step-title">Come back to this panel</span>
+            <span class="step-note">It changes by itself once the daemon answers.</span>
+          </span>
+        </li>
+      </ol>
+      <div class="setup-actions">
+        <button class="btn btn-mini" type="button" id="setup-recheck">Check again</button>
+        <a class="chip" id="setup-guide" href="setup.html" target="_blank" rel="noopener">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" aria-hidden="true">
+            <path d="M4 2.5h5.5L13 6v7.5H4z" />
+            <path d="M9.5 2.5V6H13" />
+          </svg>
+          Full guide
+        </a>
+      </div>
+      <p class="note" id="setup-detail"></p>
+    </section>
+
     <section class="confirm" id="confirm" hidden>
       <p id="confirm-text">Waiting for you to confirm.</p>
       <div class="confirm-actions">

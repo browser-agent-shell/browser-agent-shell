@@ -1229,6 +1229,10 @@ async function status() {
     dialogs: dialog.anyOpen(),
     grants: await grant.listGrants(),
     policy: await policy.read(),
+    // Whether the agent can reach this browser at all. The panel needs this to
+    // tell "the extension is installed and waiting" apart from "the extension is
+    // installed and there is nothing on this machine to drive it".
+    bridge: bridge.status(),
   };
 }
 
@@ -1301,6 +1305,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     'set-policy': () => policy.write(message.patch ?? {}),
     'select-target': () => selectTarget(message.tabId),
     'release-target': () => releaseTarget({ reason: message.reason ?? 'panel' }),
+    // "Check again" in the panel. Re-asks the native host for the current port and
+    // secret, so the person does not have to reload the extension after installing
+    // the daemon.
+    'bridge-recheck': async () => {
+      const configured = await bridge.configureFromHost().catch((err) => ({
+        hostError: { message: String(err?.message ?? err) },
+      }));
+      await bridge.ensureRunning().catch(() => null);
+      return { ...bridge.status(), configured: Boolean(configured?.hasSecret) };
+    },
     // "Use the tab I am looking at" - the explicit version of the boot default.
     'adopt-active': async () => {
       // Skip over this extension's own pages and other browsers' UI: they cannot be
