@@ -1,73 +1,182 @@
 # Chrome Agent Shell
 
-An AI agent that drives **your own Chrome**, in your logged-in profile, with a
-visible overlay so you can always see what it is doing and stop it.
+![The agent working in a real tab: a frame and badge on the page, a cursor on the field it is about to type into, and the side panel listing what it has done](docs/images/hero.png)
 
-The product is called Chrome Agent Shell. The repository, the Homebrew formula and
-the commands keep the lowercase `chrome-agent-shell` form, because those are
-identifiers rather than names.
+An AI agent that drives **your own Chrome**: your profile, your logins, your tabs. A blue
+frame and a cursor show every move, and your own mouse always takes control back.
 
-It is not a headless browser and not a separate profile. There is no cookie
-export, no Playwright session, no re-login. The agent works in the window you
-are already using, and Chrome shows its own "started debugging this browser"
-notice while that is happening.
+Not a headless browser, not a separate profile. No cookie export, no Playwright session,
+no re-login. The agent works in the window you already have open, and Chrome shows its own
+"started debugging this browser" notice while that is true.
 
-Status: working. 124 end-to-end gates and 66 unit tests pass on Chrome for
-Testing 151. See [Verification](#9-verification) for what that does and does not
-prove.
+```
+134 end-to-end gates, 79 unit tests, green on Chrome for Testing 151 and stable 159
+26 MCP tools          0 servers contacted          AGPL-3.0
+```
 
 ---
 
-## Contents
+## Install
 
-1. [Why the architecture is what it is](#1-why-the-architecture-is-what-it-is)
-2. [What the agent can do](#2-what-the-agent-can-do)
-3. [The overlay](#3-the-overlay)
-4. [The side panel](#4-the-side-panel)
-5. [Tab ownership and grouping](#5-tab-ownership-and-grouping)
-6. [Safety model](#6-safety-model)
-7. [Install and run](#7-install-and-run)
-8. [The daemon and the bridge](#8-the-daemon-and-the-bridge)
-9. [Verification](#9-verification)
-10. [Known limitations](#10-known-limitations)
+Two halves: the extension, and a daemon on your machine. A browser extension cannot
+install software by itself and never will be able to, because if it could then every
+malicious extension could too. So the daemon is the one manual step, and it is one
+command.
+
+**macOS**
+
+```sh
+brew tap vuvv-dev/chrome-agent-shell
+brew trust vuvv-dev/chrome-agent-shell
+brew install chrome-agent-shell
+chrome-agent-shell-setup      # registers the native messaging host
+```
+
+`brew trust` is not optional: Homebrew refuses to load a formula from a tap outside the
+official set, and without that line the install stops with *Refusing to load formula from
+untrusted tap*.
+
+**Windows**
+
+```powershell
+winget install OpenJS.NodeJS.LTS     # if Node 22+ is not already installed
+git clone https://github.com/vuvv-dev/chrome-agent-shell
+cd chrome-agent-shell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+Windows has no `NativeMessagingHosts` folder; each browser reads a per-user registry
+value instead, and the script writes that. `-DryRun` prints every path first.
+
+**Linux, or anything without a package manager**
+
+```sh
+git clone https://github.com/vuvv-dev/chrome-agent-shell
+cd chrome-agent-shell
+sh install.sh
+```
+
+**Then:** install the extension from this repository's
+[releases](https://github.com/vuvv-dev/chrome-agent-shell/releases) (`chrome://extensions`
+then **Load unpacked**), restart Chrome so it re-reads the host registrations, and open
+the side panel with `Cmd/Ctrl+E`. Press **Check again**.
+
+The daemon does not need a terminal of its own. The native messaging host is the one
+program Chrome will launch, and it starts the daemon on demand when nothing is serving.
+That is the difference between installed and usable: before this, `brew install` left you
+with a panel saying *No agent connected* and no hint that a second program had to be run
+by hand.
+
+Until the daemon runs, the extension still opens and shows its panel. It simply has no
+agent to drive it, and says so.
+
+**Building the extension yourself**
+
+```sh
+node scripts/build.mjs      # dist/chrome-agent-shell-<version>.zip
+```
+
+Then `chrome://extensions`, Developer mode on, **Load unpacked**, pointing at the
+unzipped folder or at `extension/`.
+
+**Uninstall**
+
+```sh
+chrome-agent-shell-setup --uninstall
+brew uninstall chrome-agent-shell
+rm -rf ~/.chrome-agent-shell     # the pairing secret and session file
+```
+
+Then remove the extension from Chrome. From a clone, `sh install.sh --uninstall`
+instead of the first two lines.
+
+The first run on a real profile, with your own logins, is checked against
+[`docs/first-run.md`](docs/first-run.md).
 
 ---
 
-## 1. Why the architecture is what it is
+## What you see while it works
 
-One constraint decides everything else.
+Two surfaces, one state. The overlay reads from the same place the panel does, so they
+cannot disagree about what the agent is doing.
 
-Since Chrome 136, `--remote-debugging-port` and `--remote-debugging-pipe` are
-ignored for the default profile. This is deliberate hardening against cookie and
-session theft, and it is why Playwright and Puppeteer cannot attach to the Chrome
-you use: they have to launch their own profile, which means starting without
-your sessions.
+### On the page
 
-So the control layer cannot live outside the browser. It lives inside an MV3
-extension, which gets CDP through `chrome.debugger` without a port and without a
-relaunch.
+The overlay is injected into every tab at `document_start`, because it has to be ready the
+instant the agent takes a tab over, and it **starts hidden**. Only the service worker can
+show it, and only on the tab the agent actually holds.
 
-That choice then forces the rest:
+![The badge naming which tab is controlled, and the cursor sitting on the field it is about to type into](docs/images/overlay-detail.png)
 
-- **Input goes through the browser, not the DOM.** `Input.dispatchMouseEvent`
-  produces events with `isTrusted: true`. A `element.click()` does not, and
-  modern apps ignore those: canvases do not draw, menus do not open. Everything
-  that acts goes through CDP.
-- **Reading goes through the DOM.** A snapshot walk is far cheaper and more
-  precise than a screenshot for text. Screenshots exist as the second way to
-  look, for canvas apps and layouts where the walk returns little.
-- **The agent needs its own pointer.** The person's mouse and the agent's mouse
-  are two independent sources that overlap. Measured: 90 CDP moves reported
-  `buttons: 1`, 10 real OS moves reported `buttons: 0`. Without arbitration the
-  agent's own drags get cancelled by the person's hand resting on the mouse.
+Four things, on screen:
 
-The full diagnosis, including the failures that shaped it, is in
-[`docs/b3-diagnosis.md`](docs/b3-diagnosis.md) and
-[`docs/claude-bundle-analysis.md`](docs/claude-bundle-analysis.md).
+- **A frame.** A 3 px border around the viewport in whale blue.
+- **A veil.** A single tint that fades inward from the whole outline, corners included.
+  One stroked rounded rectangle with a 26 px blur, not a stack of gradients, so there is
+  nothing to sum where shapes meet and no seam at the corners.
+- **A breathing rhythm.** Frame and veil fade together on a 3.4 s cycle, and only while the
+  agent is `running`. Paused, confirming and disconnected states are still, because those
+  are states where you have something to read or a decision to make.
+  `prefers-reduced-motion` turns the motion off and keeps the tint.
+- **A cursor.** A whale-blue arrow whose tip sits exactly on the coordinate the agent
+  reported. Alignment is gated at five points across three zoom levels, to within 0.5 px.
+
+The cursor carries a tooltip naming the action ("Click Sign in", "Scroll down 600 px",
+"Press Enter"), so the agent's behaviour is legible without reading the panel. On press it
+fires a **ripple** at the commanded point: a 14 px ring that expands and fades over 460 ms.
+The ripple is also the measurable anchor, because its centre is the click coordinate the
+alignment gate checks.
+
+Two rules it follows:
+
+- **It never intercepts input.** `pointer-events: none` throughout, so the page stays
+  usable while the agent is watching.
+- **It is never in the agent's screenshots.** The overlay is real DOM in the page, so a CDP
+  capture would include it and the agent would reason about a page with its own border
+  painted on it. `capture()` hides the overlay for exactly the duration of the shot and
+  restores it in a `finally`. The gate proves it with pixels: the same page gives 473
+  overlay-blue colours in a raw screenshot and 0 through `page_screenshot`.
+
+Colour carries one meaning at a time:
+
+| State | Colour | Meaning |
+| --- | --- | --- |
+| running | whale blue | the agent is working on this tab |
+| confirm | amber | the agent needs your answer |
+| paused | grey | you paused it |
+| disconnected | red | the agent is gone from this tab |
+
+### In the panel
+
+<img src="docs/images/panel.png" alt="The side panel: connected and idle, the target tab, the agent's plan, and each recent action with its outcome" width="400">
+
+The panel is where you watch and stop the agent. It is not a chat.
+
+- **Status.** A dot and one sentence, always consistent with each other.
+- **Target.** The tab the agent holds, by title and id. `Use current tab` points the agent
+  at the tab in front of you; `Release` lets go of it without ending the session. Adopting
+  a tab the agent cannot drive, such as a browser internal page or the panel itself, is
+  refused with a reason.
+- **Group.** What is true about the tab's group, and who put it there.
+- **Confirmation.** When a submit-shaped click needs your approval it asks here, with a
+  summary of what is about to happen.
+- **Plan.** The agent's steps, updating as it goes.
+- **Recent actions.** Every action with its outcome. Failures are red and say the word, not
+  just a coloured glyph.
+- **Ask before.** Submit, send, pay and delete; and per-site grants.
+- **Sites.** Origins the agent may touch, with the scope of each grant and a way to forget
+  it.
+
+Flat surfaces and hairline dividers, in Chrome's own neutrals (`#202124`, `#3c4043`,
+`#e8eaed` in dark), so it reads as part of the browser rather than a foreign panel. Every
+icon is inline SVG. No emoji, no gradients, no uppercase headings, and a gate reads every
+shipped file to keep it that way.
+
+Keyboard: `Cmd/Ctrl+E` toggles the panel, `Cmd/Ctrl+Shift+E` stops the agent.
 
 ---
 
-## 2. What the agent can do
+## What the agent can do
 
 26 tools, in four groups. Everything below is implemented and gated; the tool
 schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
@@ -130,89 +239,45 @@ a chat window, and the panel has no chat box.
 
 ---
 
-## 3. The overlay
+## What keeps you in control
 
-The overlay is how you know the agent is on a tab. It is injected into every tab
-at `document_start`, because it has to be ready the instant the agent takes a tab
-over, and it **starts hidden**. Only the service worker can show it, and only on
-the tab the agent actually holds.
+Seven mechanisms. The first two are the ones you will notice; the rest are why you can
+leave it running while you do something else.
 
-On screen it is four things:
+**The person sees what is happening.** The overlay is not optional and the agent cannot
+turn it off. If the overlay cannot be drawn, the action is refused rather than performed
+invisibly.
 
-- **A frame.** A 3 px border around the viewport in whale blue.
-- **A veil.** A single tint that fades inward from the whole outline, corners
-  included. It is one stroked rounded rectangle with a 26 px blur, not a stack of
-  gradients, so there is nothing to sum where shapes meet and no seam at the
-  corners.
-- **A breathing rhythm.** Frame and veil fade together on a 3.4 s cycle, and only
-  while the agent is `running`. Paused, confirming and disconnected states are
-  still, because those are states where you have something to read or a decision
-  to make. `prefers-reduced-motion` turns the motion off and keeps the tint.
-- **A cursor.** A whale-blue arrow whose tip sits exactly on the coordinate the
-  agent reported. Alignment is gated at five points across three zoom levels, to
-  within 0.5 px.
+**Control is leased, per action.** The agent holds control for one action, not for a
+session. Your own input yields it immediately: within 120 ms of a real pointer move the
+lease is YIELDED, nothing further is dispatched, and the tool result says `aborted` with
+the point it stopped at. The agent resumes on its own only after you have been idle for
+600 ms.
 
-The cursor carries a tooltip naming the action ("Click Sign in", "Scroll down
-600 px", "Press Enter"), so the agent's behaviour is legible without reading the
-panel.
+**Grants are per origin.** The agent only touches sites you have granted, for this session
+or always. Chrome host access is declared globally because the debugger needs it; the
+extension enforces the narrower rule.
 
-On press it fires a **ripple** at the commanded point: a 14 px ring that expands
-and fades over 460 ms. The ripple is also the measurable anchor, because its
-centre is the click coordinate that the alignment gate checks.
+**Fields you must type yourself.** Password, one-time-code and payment fields are refused
+with `SENSITIVE_FIELD`. There is no override.
 
-Two rules the overlay follows:
+**Submit-shaped actions can require your answer.** `submitConfirm` is `always`, `session`
+or `never`. Submit, send, pay and delete are detected from the element and its form, and
+the confirmation names what it found.
 
-- **It never intercepts input.** `pointer-events: none` throughout, so the page
-  stays usable while the agent is watching.
-- **It is never in the agent's screenshots.** The overlay is real DOM in the page,
-  so a CDP capture would include it and the agent would reason about a page with
-  its own border painted on it. `capture()` hides the overlay for exactly the
-  duration of the shot and restores it in a `finally`. The gate proves it with
-  pixels: the same page gives 473 overlay-blue colours in a raw screenshot and 0
-  through `page_screenshot`.
+**Every call is signed.** The daemon and the extension share an HMAC secret provisioned
+once through a native messaging host. A local process without the secret cannot drive the
+agent, and cannot unpause it either.
 
-Colour carries one meaning at a time:
+**Actions are logged.** Every action, refusal and abort goes to an audit log with its
+outcome, and typed text is never written to it.
 
-| State | Colour | Meaning |
-| --- | --- | --- |
-| running | whale blue | the agent is working on this tab |
-| confirm | amber | the agent needs your answer |
-| paused | grey | you paused it |
-| disconnected | red | the agent is gone from this tab |
+Details, including what the threat model does and does not cover, are in
+[`docs/security-model.md`](docs/security-model.md).
 
 ---
 
-## 4. The side panel
-
-The panel is the place you watch and stop the agent. It is not a chat. It reads
-the same state the overlay does, so the two cannot disagree about what is
-happening.
-
-- **Status.** A dot and one sentence, always consistent with each other.
-- **Target.** The tab the agent holds, by title and id. `Use current tab` points
-  the agent at the tab in front of you; `Release` lets go of it without ending the
-  session. Adopting a tab the agent cannot drive, such as a browser internal page
-  or the panel itself, is refused with a reason.
-- **Group.** What is true about the tab's group, and who put it there.
-- **Confirmation.** When a submit-shaped click needs your approval it asks here,
-  with a summary of what is about to happen.
-- **Plan.** The agent's steps, updating as it goes.
-- **Recent actions.** Every action with its outcome. Failures are red and say the
-  word, not just a coloured glyph.
-- **Ask before.** Submit, send, pay and delete; and per-site grants.
-- **Sites.** Origins the agent may touch, with the scope of each grant and a way to
-  forget it.
-
-Visually: flat surfaces, hairline dividers, Chrome's own neutrals (`#202124`,
-`#3c4043`, `#e8eaed` in dark), so it reads as part of the browser rather than a
-foreign panel. Every icon is inline SVG. No emoji, no gradients inside the panel,
-no uppercase headings, and a gate reads every shipped file to keep it that way.
-
-Keyboard: `Cmd/Ctrl+E` toggles the panel, `Cmd/Ctrl+Shift+E` stops the agent.
-
----
-
-## 5. Tab ownership and grouping
+## Tab ownership and grouping
 
 Ownership is a fact the extension records, not an inference:
 
@@ -234,136 +299,38 @@ Consequences:
 
 ---
 
-## 6. Safety model
+## Why the architecture is what it is
 
-**The person sees what is happening.** The overlay is not optional and the agent
-cannot turn it off. If the overlay cannot be drawn, the action is refused rather
-than performed invisibly.
+One constraint decides everything else.
 
-**Control is leased, per action.** The agent holds control for one action, not for
-a session. Your own input yields it immediately: within 120 ms of a real pointer
-move the lease is YIELDED, nothing further is dispatched, and the tool result says
-`aborted` with the point it stopped at. The agent resumes on its own only after
-you have been idle for 600 ms.
+Since Chrome 136, `--remote-debugging-port` and `--remote-debugging-pipe` are ignored for
+the default profile. This is deliberate hardening against cookie and session theft, and it
+is why Playwright and Puppeteer cannot attach to the Chrome you use: they have to launch
+their own profile, which means starting without your sessions.
 
-**Grants are per origin.** The agent only touches sites you have granted, for this
-session or always. Chrome host access is declared globally because the debugger
-needs it; the extension enforces the narrower rule.
+So the control layer cannot live outside the browser. It lives inside an MV3 extension,
+which gets CDP through `chrome.debugger` without a port and without a relaunch.
 
-**Fields you must type yourself.** Password, one-time-code and payment fields are
-refused with `SENSITIVE_FIELD`. There is no override.
+That choice then forces the rest:
 
-**Submit-shaped actions can require your answer.** `submitConfirm` is `always`,
-`session` or `never`. Submit, send, pay and delete are detected from the element
-and its form, and the confirmation names what it found.
+- **Input goes through the browser, not the DOM.** `Input.dispatchMouseEvent` produces
+  events with `isTrusted: true`. An `element.click()` does not, and modern apps ignore
+  those: canvases do not draw, menus do not open. Everything that acts goes through CDP.
+- **Reading goes through the DOM.** A snapshot walk is far cheaper and more precise than a
+  screenshot for text. Screenshots exist as the second way to look, for canvas apps and
+  layouts where the walk returns little.
+- **The agent needs its own pointer.** The person's mouse and the agent's mouse are two
+  independent sources that overlap. Measured: 90 CDP moves reported `buttons: 1`, 10 real
+  OS moves reported `buttons: 0`. Without arbitration the agent's own drags get cancelled
+  by the person's hand resting on the mouse.
 
-**Every call is signed.** The daemon and the extension share an HMAC secret
-provisioned once through a native messaging host. A local process without the
-secret cannot drive the agent, and cannot unpause it either.
-
-**Actions are logged.** Every action, refusal and abort goes to an audit log with
-its outcome, and typed text is never written to it.
-
-Details, including what the threat model does and does not cover, are in
-[`docs/security-model.md`](docs/security-model.md).
+The full diagnosis, including the failures that shaped it, is in
+[`docs/b3-diagnosis.md`](docs/b3-diagnosis.md) and
+[`docs/claude-bundle-analysis.md`](docs/claude-bundle-analysis.md).
 
 ---
 
-## 7. Install and run
-
-Two halves: the extension, which comes from the Chrome Web Store, and the daemon,
-which has to be installed on the machine. A browser extension cannot install
-software by itself and never will be able to: if it could, every malicious
-extension could too. That is the one manual step, and it is one command.
-
-Requirements: Chrome 136 or newer. Node 22 or newer, which Homebrew installs for
-you on macOS.
-
-### Homebrew (macOS)
-
-```sh
-brew tap vuvv-dev/chrome-agent-shell
-brew trust vuvv-dev/chrome-agent-shell
-brew install chrome-agent-shell
-chrome-agent-shell-setup      # registers the native messaging host
-chrome-agent-shell            # starts the daemon; leave it running
-```
-
-`brew trust` is not optional. Homebrew will not load a formula from a tap outside
-the official set until you say you trust it, and without that line the install
-stops with *Refusing to load formula from untrusted tap*.
-
-`chrome-agent-shell-setup` is separate from `brew install` on purpose: it is the
-only step that writes outside the Homebrew prefix, into each browser's
-`NativeMessagingHosts` folder. `--dry-run` prints the paths first, `--uninstall`
-removes them.
-
-### From a clone (macOS and Linux)
-
-```sh
-git clone https://github.com/vuvv-dev/chrome-agent-shell
-cd chrome-agent-shell
-sh install.sh                 # native messaging host, for Chrome, Chromium, Edge, Brave
-node daemon/mcp/server.mjs    # the MCP server and the loopback bridge
-```
-
-### Windows
-
-There is no Homebrew on Windows, and Windows has no `NativeMessagingHosts` folder:
-each browser reads a per-user **registry** value whose data is the path of a JSON
-manifest. A PowerShell script does the same four steps the macOS installer does.
-
-```powershell
-winget install OpenJS.NodeJS.LTS     # if Node 22+ is not already installed
-git clone https://github.com/vuvv-dev/chrome-agent-shell
-cd chrome-agent-shell
-powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
-```
-
-It writes a launcher to `%LOCALAPPDATA%\chrome-agent-shell\native-host.cmd`, writes
-the manifest beside it, and registers it for Chrome, Chromium, Edge and Brave.
-`-DryRun` prints every path first; `-Uninstall` removes the registry values.
-
-**Not verified on Windows.** The registry keys and the manifest shape are asserted by
-unit tests, but no one has run this on a Windows machine. See
-[Known limitations](#10-known-limitations).
-
-### Then
-
-Restart Chrome so it re-reads the host registrations, open the side panel with
-`Cmd/Ctrl+E`, and press **Check again**.
-
-The daemon does not need a terminal of its own. The native messaging host is the one
-program Chrome will launch, and it starts the daemon on demand, detached, when the
-extension asks and nothing is serving. That is the difference between "installed"
-and "usable": before this, `brew install` left you with a panel that said *No agent
-connected* and no hint that a second program had to be run by hand.
-
-Running `chrome-agent-shell` yourself still works and is the right choice when you
-want the daemon's log in front of you.
-
-The extension connects through the native host, so there is no secret to paste.
-Until the daemon runs, the extension still opens and shows its panel; it simply has
-no agent to drive it.
-
-To load the extension from source instead of the store:
-
-```sh
-node scripts/build.mjs               # dist/chrome-agent-shell-<version>.zip
-```
-
-Then `chrome://extensions`, enable Developer mode, **Load unpacked**, and point it
-at `extension/`.
-
-The first run on a real profile with real logins is checked against
-[`docs/first-run.md`](docs/first-run.md).
-
-Uninstall: `chrome-agent-shell-setup --uninstall`, `brew uninstall chrome-agent-shell`,
-then remove the extension from Chrome.
-
----
-
-## 8. The daemon and the bridge
+## The daemon and the bridge
 
 ```
 agent  --stdio-->  daemon/mcp/server.mjs   (MCP tools)
@@ -387,11 +354,11 @@ Protocol details: [`daemon/README.md`](daemon/README.md).
 
 ---
 
-## 9. Verification
+## Verification
 
 ```sh
-npm test            # 66 unit tests
-npm run test:gates  # 124 end-to-end gates, Chrome for Testing
+npm test            # 79 unit tests
+npm run test:gates  # 134 end-to-end gates, Chrome for Testing
 npm run test:stable # the same gates against your stable Chrome
 ```
 
@@ -416,7 +383,7 @@ found by running against a real profile.
 
 ---
 
-## 10. Known limitations
+## Known limitations
 
 These are real and unfixed. They are listed here rather than discovered later.
 
@@ -427,9 +394,9 @@ These are real and unfixed. They are listed here rather than discovered later.
 - **Service worker wake-up.** After the MV3 worker sleeps, the first call can take
   up to about 30 s to be picked up, because that is the minimum alarm period.
   Options are discussed in `docs/stable-verification.md`.
-- **The stable-channel run is older than the current code.** The full suite last
-  ran green on stable 159 at 119 gates, before the panel redesign. Both channels are
-  green at the count in [Verification](#9-verification).
+- **One gate has flaked twice.** `G-Truthful 2` failed in one stable run and passed on
+  two re-runs, and on its own every time. It looks like order-dependent state in the
+  harness rather than a product bug, and it has not been root-caused.
 - **`page_type` inserts at the caret by default.** Pass `replace: true` to clear the
   field first; that is what a "fill this field" task usually means. Without it, typing
   into a pre-filled input appends, which is right by the letter and wrong in practice.
@@ -465,9 +432,9 @@ These are real and unfixed. They are listed here rather than discovered later.
 
 AGPL-3.0-only. See [LICENSE](LICENSE).
 
-In plain terms: you may use, modify and redistribute this, including commercially.
-If you run a modified version as a network service, you must publish your changes.
-That last clause is the point here. This extension holds `debugger` access to
-someone's browser; a modified fork that keeps its changes secret could quietly
-stop drawing the overlay, and "the person can always see what the agent is doing"
-would stop being true without anyone being able to check.
+In plain terms: you may use, modify and redistribute this, including commercially. If you
+run a modified version as a network service, you must publish your changes. That last
+clause is the point here. This extension holds debugger access to someone's browser; a
+modified fork that kept its changes secret could quietly stop drawing the overlay, and
+"the person can always see what the agent is doing" would stop being true without anyone
+being able to check.
