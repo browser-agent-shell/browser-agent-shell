@@ -63,9 +63,6 @@ the side panel with `Cmd/Ctrl+E`. Press **Check again**.
 
 The daemon does not need a terminal of its own. The native messaging host is the one
 program Chrome will launch, and it starts the daemon on demand when nothing is serving.
-That is the difference between installed and usable: before this, `brew install` left you
-with a panel saying *No agent connected* and no hint that a second program had to be run
-by hand.
 
 Until the daemon runs, the extension still opens and shows its panel. It simply has no
 agent to drive it, and says so.
