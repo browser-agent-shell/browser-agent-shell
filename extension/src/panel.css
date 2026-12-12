@@ -361,16 +361,20 @@ body {
 
 .cmd {
   display: block;
-  margin-top: 4px;
-  padding: 5px 7px;
+  margin: 4px 0 0;
+  padding: 6px 8px;
   font-family: var(--mono);
   font-size: 11px;
+  line-height: 1.55;
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   overflow-x: auto;
-  white-space: nowrap;
+  /* Commands wrap rather than scroll: a copy button makes the whole block
+   * selectable anyway, and a hidden right-hand side reads as truncated text. */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   user-select: all;
 }
 

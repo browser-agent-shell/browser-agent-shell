@@ -8,7 +8,7 @@ supplied the drawing, the vector supplied the production constraints.**
 Prompt sent to ChatGPT (verbatim, from `docs/icon-brief.md` history):
 
 > Create a flat vector app icon, 1024x1024, for a browser extension called
-> "chrome-agent-shell".
+> "Chrome Agent Shell".
 >
 > The extension lets an AI agent drive your own browser while you watch it work: it
 > draws a whale-blue frame around the page and a small dot exactly where it clicks.
@@ -30,14 +30,14 @@ Prompt sent to ChatGPT (verbatim, from `docs/icon-brief.md` history):
 
 | Requirement | Generated | Verdict |
 | --- | --- | --- |
-| Whale blue `#0C5C8C` | `#24507B` (rgb 36,80,123) | **wrong** — ΔRGB 31.8, reads navy |
+| Whale blue `#0C5C8C` | `#24507B` (rgb 36,80,123) | **wrong** - ΔRGB 31.8, reads navy |
 | Amber dot `#B45309` | `#B05F25` (rgb 176,95,37) | close, more brown than amber |
-| No gradient | tile fades white → grey | **violated** — measured `#FBFAFA` at the top edge, grey at the bottom |
+| No gradient | tile fades white → grey | **violated** - measured `#FBFAFA` at the top edge, grey at the bottom |
 | No shadow | soft drop shadow under the tile | **violated** |
 | Readable at 16 px | collapses to a blob; the eye disappears | **violated** |
 | Single bold silhouette | good whale shape | **met** |
 
-So the *shape* was right and the *engineering* was wrong — which is the usual
+So the *shape* was right and the *engineering* was wrong - which is the usual
 failure of generated icons, and the reason this document exists rather than a note
 saying "asked the model, looked fine".
 
@@ -60,7 +60,7 @@ node scripts/make-icons.mjs extension/media/icon.svg   # writes 16/32/48/128 + s
 
 `docs/icon-review.png` is the contact sheet: 16 / 32 / 48 / 128 at 8× on both a
 light and a dark strip, because a toolbar has both. Look at the 16 px tile, not the
-128 — the 128 always looks fine.
+128 - the 128 always looks fine.
 
 Current result: 18 distinct colours survive at 16 px, 96.2% opaque (the rest is the
 rounded corners). Previous hand-drawn version: 20 colours but an unreadable
@@ -70,4 +70,4 @@ silhouette, because the water line and fin turned to noise.
 
 `potrace` and `rsvg-convert` are required (`brew install potrace librsvg`).
 The traced path is embedded in `icon.svg`; re-running the trace needs the original
-generated PNG, which is not committed because it is not the artefact — the vector is.
+generated PNG, which is not committed because it is not the artefact - the vector is.

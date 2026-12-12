@@ -32,6 +32,8 @@ const els = {
   setupDetail: $('setup-detail'),
   setupCopy: $('setup-copy'),
   setupCmd: $('setup-cmd'),
+  setupStep1Title: $('setup-step1-title'),
+  setupStep1Note: $('setup-step1-note'),
   setupRecheck: $('setup-recheck'),
 };
 
@@ -135,6 +137,10 @@ const BRIDGE_COPY = {
     lede: 'The relay is installed, but nothing is listening on its port. The daemon is not running.',
     detail: 'Start it with the command below and this panel updates on its own.',
   },
+  'host-error': {
+    lede: 'The relay is installed but did not answer when the extension asked it where the daemon is.',
+    detail: 'Run chrome-agent-shell-setup --dry-run to check the paths it wrote, then restart Chrome.',
+  },
   unauthorized: {
     lede: 'The daemon answered and refused this extension. The pairing secret on the two sides does not match.',
     detail: 'Re-run the installer so both sides are given the same secret.',
@@ -170,11 +176,36 @@ function renderSetup() {
   const steps = els.setup.querySelectorAll('.steps li');
   if (steps[0]) steps[0].dataset.done = relayInstalled ? '1' : '0';
   if (steps[2]) steps[2].dataset.done = '0';
-  // Step one is done once a secret exists, so the command switches to the one
-  // thing still missing instead of repeating an install that already happened.
-  els.setupCmd.textContent = relayInstalled
-    ? 'node daemon/mcp/server.mjs'
-    : 'git clone https://github.com/vuvv-dev/chrome-agent-shell && cd chrome-agent-shell && sh install.sh';
+
+  // The command shown is the one this machine actually needs next. Step one is
+  // done once a secret exists, so it switches from installing to starting rather
+  // than repeating an install that already happened.
+  if (relayInstalled) {
+    els.setupStep1Title.textContent = 'Start the daemon';
+    els.setupStep1Note.textContent = isMac()
+      ? 'Leave this running. It writes the pairing secret on first start.'
+      : 'From the clone. Leave it running; it writes the pairing secret.';
+    els.setupCmd.textContent = isMac() ? 'chrome-agent-shell' : 'node daemon/mcp/server.mjs';
+  } else {
+    els.setupStep1Title.textContent = 'Install the daemon';
+    els.setupStep1Note.textContent = isMac()
+      ? 'In a terminal. Homebrew brings its own Node, so nothing else is needed.'
+      : 'In a terminal. Requires Node 22 or newer.';
+    els.setupCmd.textContent = isMac()
+      ? [
+          'brew tap vuvv-dev/chrome-agent-shell',
+          'brew trust vuvv-dev/chrome-agent-shell',
+          'brew install chrome-agent-shell',
+          'chrome-agent-shell-setup',
+        ].join('\n')
+      : 'git clone https://github.com/vuvv-dev/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh';
+  }
+}
+
+/** macOS is the platform with a packaged install; everywhere else uses the clone. */
+function isMac() {
+  const platform = navigator.userAgentData?.platform ?? navigator.platform ?? '';
+  return /mac/i.test(platform);
 }
 
 function renderStatus() {

@@ -20,7 +20,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { extensionIdFromManifest } from '../../scripts/stable-profile.mjs';
 
 export const HOST_NAME = 'com.chrome_agent_shell';
-export const HOST_DESCRIPTION = 'chrome-agent-shell daemon bridge (native messaging host)';
+export const HOST_DESCRIPTION = 'Chrome Agent Shell daemon bridge (native messaging host)';
 
 const MAC_APP_DIRS = {
   chrome: 'Google/Chrome',

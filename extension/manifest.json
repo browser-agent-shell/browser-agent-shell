@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "chrome-agent-shell",
+  "name": "Chrome Agent Shell",
   "version": "0.0.1",
   "description": "AI agent control of your own Chrome — visible panel, tab group and agent cursor.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnyIeuS6Uf7YOhDKCNRSrJ6+pBLMDgrUGq4Jriagm5+LqT9lMAtBne6in1N6tIB0PS7cH/oVhBpBme9T7pcJcTSHso/lYGAISIrK4swCHfsdTwxIOxfud7g7hMzJ8P1I68jBAU9WYcI35I9C/aVdnMU0zJRI6c/dWqRnqFi2h0lhsvJpQwVxJDfLl1Qp9XItx4/KvtPQmHk3cLLhhMA0UI6AaBGEiEWUecI9/KbDYsNuF5LCfw6Qbn4HiuYROzOxmppsLy94r6CuLzFWuoH6/aoUE/NZxYzTNMnoxo0BhrSdZgAtWLXpq9SPodvJFjQDVmuI0uxYeNy+Z6fSpSKoGuwIDAQAB",
@@ -30,7 +30,7 @@
     "default_path": "src/panel.html"
   },
   "action": {
-    "default_title": "chrome-agent-shell",
+    "default_title": "Chrome Agent Shell",
     "default_icon": {
       "16": "media/icon16.png",
       "32": "media/icon32.png",

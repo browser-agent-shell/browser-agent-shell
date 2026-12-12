@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>chrome-agent-shell</title>
+    <title>Chrome Agent Shell</title>
     <link rel="stylesheet" href="panel.css" />
   </head>
   <body>
@@ -51,9 +51,14 @@
       <ol class="steps">
         <li>
           <span class="step-body">
-            <span class="step-title">Install the daemon</span>
-            <span class="step-note">Requires Node 22 or newer.</span>
-            <code class="cmd" id="setup-cmd">git clone https://github.com/vuvv-dev/chrome-agent-shell &amp;&amp; cd chrome-agent-shell &amp;&amp; sh install.sh</code>
+            <span class="step-title" id="setup-step1-title">Install the daemon</span>
+            <span class="step-note" id="setup-step1-note">In a terminal. Homebrew brings its own Node.</span>
+            <!-- Four lines on purpose. `brew tap` adds the tap, `brew trust` is
+                 what Homebrew 7 requires before it will load a formula from a tap
+                 outside the official set, `brew install` installs it, and
+                 `chrome-agent-shell-setup` is the one step a formula cannot do for
+                 itself: it writes into the browsers' NativeMessagingHosts folders. -->
+            <pre class="cmd" id="setup-cmd"></pre>
           </span>
           <button class="btn btn-mini" type="button" id="setup-copy">Copy</button>
         </li>

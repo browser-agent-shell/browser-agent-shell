@@ -1,10 +1,14 @@
-# chrome-agent-shell
+# Chrome Agent Shell
 
 [![GitHub Sponsors](https://img.shields.io/badge/Sponsor-GitHub-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/vuvv-dev)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-Buy%20me%20a%20coffee-FF5E5B?logo=kofi&logoColor=white)](https://ko-fi.com/vovanvu)
 
 An AI agent that drives **your own Chrome**, in your logged-in profile, with a
 visible overlay so you can always see what it is doing and stop it.
+
+The product is called Chrome Agent Shell. The repository, the Homebrew formula and
+the commands keep the lowercase `chrome-agent-shell` form, because those are
+identifiers rather than names.
 
 It is not a headless browser and not a separate profile. There is no cookie
 export, no Playwright session, no re-login. The agent works in the window you
@@ -267,31 +271,67 @@ Details, including what the threat model does and does not cover, are in
 
 ## 7. Install and run
 
-Requirements: Chrome 136 or newer, Node 22 or newer.
+Two halves: the extension, which comes from the Chrome Web Store, and the daemon,
+which has to be installed on the machine. A browser extension cannot install
+software by itself and never will be able to: if it could, every malicious
+extension could too. That is the one manual step, and it is one command.
+
+Requirements: Chrome 136 or newer. Node 22 or newer, which Homebrew installs for
+you on macOS.
+
+### Homebrew (macOS)
 
 ```sh
-npm install
-node scripts/build.mjs               # writes dist/chrome-agent-shell-<version>.zip
-sh scripts/install-native-host.sh    # native messaging host and pairing secret
-npm run daemon                       # the MCP server and the loopback bridge
+brew tap vuvv-dev/chrome-agent-shell
+brew trust vuvv-dev/chrome-agent-shell
+brew install chrome-agent-shell
+chrome-agent-shell-setup      # registers the native messaging host
+chrome-agent-shell            # starts the daemon; leave it running
 ```
 
-Then load the extension:
+`brew trust` is not optional. Homebrew will not load a formula from a tap outside
+the official set until you say you trust it, and without that line the install
+stops with *Refusing to load formula from untrusted tap*.
 
-1. Open `chrome://extensions` and enable Developer mode.
-2. Choose **Load unpacked** and point it at `extension/`, or unzip the built
-   artifact and point at that.
-3. Open the side panel with `Cmd/Ctrl+E`.
+`chrome-agent-shell-setup` is separate from `brew install` on purpose: it is the
+only step that writes outside the Homebrew prefix, into each browser's
+`NativeMessagingHosts` folder. `--dry-run` prints the paths first, `--uninstall`
+removes them.
 
-The extension connects to the daemon by itself through the native host. There is
-no secret to paste. If the bridge is not running the extension still works
-locally; it simply has no daemon to talk to.
+### From a clone
 
-The first run, including what to expect on a real profile with real logins, is in
+```sh
+git clone https://github.com/vuvv-dev/chrome-agent-shell
+cd chrome-agent-shell
+sh install.sh                 # native messaging host, for Chrome, Chromium, Edge, Brave
+node daemon/mcp/server.mjs    # the MCP server and the loopback bridge
+```
+
+### Then
+
+Restart Chrome so it re-reads the host registrations, open the side panel with
+`Cmd/Ctrl+E`, and it changes from **No agent connected** to **Agent connected** on
+its own. If it does not, press **Check again**; the panel names the piece that is
+missing.
+
+The extension connects through the native host, so there is no secret to paste.
+Until the daemon runs, the extension still opens and shows its panel; it simply has
+no agent to drive it.
+
+To load the extension from source instead of the store:
+
+```sh
+node scripts/build.mjs               # dist/chrome-agent-shell-<version>.zip
+```
+
+Then `chrome://extensions`, enable Developer mode, **Load unpacked**, and point it
+at `extension/`.
+
+The first run on a real profile with real logins is checked against
 [`docs/first-run.md`](docs/first-run.md).
 
-Uninstall with `sh scripts/uninstall.sh`; add `--dry-run` to see what it would
-remove.
+Uninstall: `chrome-agent-shell-setup --uninstall`, `brew uninstall chrome-agent-shell`,
+then remove the extension from Chrome.
 
 ---
 

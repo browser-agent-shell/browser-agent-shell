@@ -3,12 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Set up chrome-agent-shell</title>
+    <title>Set up Chrome Agent Shell</title>
     <link rel="stylesheet" href="panel.css" />
     <link rel="stylesheet" href="setup.css" />
   </head>
   <body class="doc">
-    <h1>Set up chrome-agent-shell</h1>
+    <h1>Set up Chrome Agent Shell</h1>
 
     <p class="lede">
       This extension is the hands: it can click, type and read inside your browser.
@@ -20,7 +20,10 @@
     <h2>What you need</h2>
     <ul>
       <li>Chrome 136 or newer. This extension is already installed.</li>
-      <li>Node 22 or newer, for the daemon.</li>
+      <li>
+        Node 22 or newer. On macOS, Homebrew installs it for you as a dependency;
+        from a clone you need it yourself.
+      </li>
       <li>An MCP client, such as Claude Code.</li>
     </ul>
 
@@ -33,30 +36,58 @@
     </p>
 
     <h2>2. Install the daemon</h2>
+
+    <h3>With Homebrew (macOS)</h3>
+    <pre><code>brew tap vuvv-dev/chrome-agent-shell
+brew trust vuvv-dev/chrome-agent-shell
+brew install chrome-agent-shell
+chrome-agent-shell-setup</code></pre>
+    <p>
+      <code>brew trust</code> is not optional. Homebrew refuses to load a formula
+      from a tap outside the official set until you say you trust it, and without
+      that line the install stops with "Refusing to load formula ... from untrusted
+      tap".
+    </p>
+    <p>
+      <code>chrome-agent-shell-setup</code> is a separate command because it is the
+      only part that needs a privileged write: it puts a manifest into each
+      browser's <code>NativeMessagingHosts</code> folder. Run
+      <code>chrome-agent-shell-setup --dry-run</code> first to see the paths.
+    </p>
+
+    <h3>From a clone (any platform)</h3>
     <pre><code>git clone https://github.com/vuvv-dev/chrome-agent-shell
 cd chrome-agent-shell
 sh install.sh</code></pre>
     <p>
-      No package on npm yet, so this is the command that exists today. It is a short
-      script you can read first, and <code>sh install.sh --dry-run</code> prints
-      every file it would write without writing any.
+      The same three steps, without Homebrew's Node. Add
+      <code>--dry-run</code> to print every file it would write without writing any.
     </p>
-    <p>That command does three things and nothing else:</p>
+    <p>The setup command does one thing and nothing else:</p>
     <ul>
-      <li>installs the daemon package on your machine;</li>
       <li>
-        writes a native messaging host manifest, which is the only way an extension
-        is allowed to start a local program;
+        writes a native messaging host manifest for each browser, which is the only
+        way an extension is allowed to start a local program;
       </li>
-      <li>generates a pairing secret that both sides use to sign requests.</li>
+      <li>and points it at a small launcher that names your Node, so Chrome can find
+        it without your shell's PATH.</li>
     </ul>
+    <p>
+      It does not create the pairing secret. The daemon writes that on first start,
+      into <code>~/.chrome-agent-shell/session.json</code> with mode 0600, and the
+      host hands it to the extension over the messaging channel. One writer, one
+      place, nothing to keep in sync by hand.
+    </p>
     <p>
       It does not touch your Chrome profile, your tabs or your bookmarks. To see
       exactly what it would write first, add <code>--dry-run</code>.
     </p>
 
     <h2>3. Start the daemon</h2>
-    <pre><code>node daemon/mcp/server.mjs</code></pre>
+    <pre><code>chrome-agent-shell</code></pre>
+    <p>
+      From a clone instead: <code>node daemon/mcp/server.mjs</code>.
+    </p>
     <p>
       Leave it running. The extension polls it, so the panel changes by itself the
       moment it answers. You can press <strong>Check again</strong> in the side panel
@@ -85,8 +116,8 @@ sh install.sh</code></pre>
 
       <dt>The relay is installed but nothing is listening</dt>
       <dd>
-        The daemon is not running. Start it with
-        <code>node daemon/mcp/server.mjs</code> and leave that terminal open.
+        The daemon is not running. Start it with <code>chrome-agent-shell</code> and
+        leave that terminal open.
       </dd>
 
       <dt>The daemon refused this extension</dt>
@@ -111,10 +142,14 @@ sh install.sh</code></pre>
     </p>
 
     <h2>Uninstall</h2>
-    <pre><code>sh install.sh --uninstall</code></pre>
+    <pre><code>chrome-agent-shell-setup --uninstall
+brew uninstall chrome-agent-shell
+brew untap vuvv-dev/chrome-agent-shell
+rm -rf ~/.chrome-agent-shell</code></pre>
     <p>
-      That removes the native messaging host and the daemon. Removing the extension
-      from Chrome removes the rest.
+      From a clone instead: <code>sh install.sh --uninstall</code>. The last line
+      removes the pairing secret and the session file; leave it out if you plan to
+      reinstall. Removing the extension from Chrome removes the rest.
     </p>
 
     <p class="foot-note">

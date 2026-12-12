@@ -180,3 +180,87 @@ test('G-PanelStyle: the state dot never contradicts the sentence beside it', asy
 
   console.log('G-PanelStyle dot:', JSON.stringify(samples));
 });
+
+test('G-PanelStyle: the setup block shows the install path this machine can use', async (t) => {
+  // The panel used to offer only `git clone`. That is the path almost nobody
+  // takes: a person who installed the extension from a store wants one line, not a
+  // repository. This gate pins the packaged path, the trust step Homebrew 7
+  // requires, and the fact that the block adapts to the platform.
+  const fx = await fixture({ html: '<body><h1>setup</h1></body>', viewport: { width: 900, height: 700 } });
+  t.after(() => fx.close());
+
+  const panel = await fx.env.context.newPage();
+  await panel.setViewportSize({ width: 380, height: 900 });
+  await panel.goto(`chrome-extension://${EXT_ID}/src/panel.html`, { waitUntil: 'domcontentloaded' });
+  await panel.waitForTimeout(900);
+
+  const seen = await panel.evaluate(() => ({
+    setupShown: !document.getElementById('setup')?.hidden,
+    cmd: document.getElementById('setup-cmd')?.textContent ?? '',
+    platform: navigator.userAgentData?.platform ?? navigator.platform ?? '',
+    guideHref: document.getElementById('setup-guide')?.getAttribute('href') ?? null,
+  }));
+
+  assert.equal(seen.setupShown, true, 'with no daemon in this fixture the setup block must be shown');
+  assert.equal(seen.guideHref, 'setup.html', 'the block links to the full guide');
+
+  if (/mac/i.test(seen.platform)) {
+    // Order matters: tapping, then trusting, then installing. Tapping and installing
+    // without trusting fails on Homebrew 7 with "Refusing to load formula".
+    const lines = seen.cmd.split('\n').map((line) => line.trim()).filter(Boolean);
+    const tap = lines.findIndex((l) => l.startsWith('brew tap vuvv-dev/chrome-agent-shell'));
+    const trust = lines.findIndex((l) => l.startsWith('brew trust vuvv-dev/chrome-agent-shell'));
+    const install = lines.findIndex((l) => l.startsWith('brew install chrome-agent-shell'));
+    const setup = lines.findIndex((l) => l === 'chrome-agent-shell-setup');
+
+    assert.ok(tap >= 0, `no brew tap line: ${JSON.stringify(lines)}`);
+    assert.ok(trust > tap, `brew trust must follow brew tap: ${JSON.stringify(lines)}`);
+    assert.ok(install > trust, `brew install must follow brew trust: ${JSON.stringify(lines)}`);
+    assert.ok(setup > install, `the setup step must follow the install: ${JSON.stringify(lines)}`);
+  } else {
+    assert.match(seen.cmd, /sh install\.sh/, `the clone path is missing: ${seen.cmd}`);
+  }
+
+  // The guide has to name the trust step too, or someone reading it instead of the
+  // panel hits the same wall with no explanation.
+  const guide = fs.readFileSync(path.join(EXT_PATH, 'src', 'setup.html'), 'utf8');
+  assert.match(guide, /brew trust vuvv-dev\/chrome-agent-shell/, 'the guide omits brew trust');
+  assert.match(guide, /chrome-agent-shell-setup/, 'the guide omits the setup command');
+  assert.match(guide, /does not create the pairing secret/, 'the guide must not imply the installer makes the secret');
+
+  console.log('G-PanelStyle setup:', JSON.stringify({ platform: seen.platform, lines: seen.cmd.split('\n').length }));
+});
+
+test('G-PanelStyle: the product is named Chrome Agent Shell wherever a person sees it', async (t) => {
+  // The manifest name is what Chrome prints in the toolbar, on the extensions page
+  // and in the Web Store listing. It used to be the repository slug, which reads as
+  // a file path rather than a product.
+  //
+  // Command and package identifiers keep the lowercase form deliberately: renaming
+  // `chrome-agent-shell-setup` would break the instructions that use it, and a
+  // package name is not a display name.
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_PATH, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.name, 'Chrome Agent Shell', `manifest name is "${manifest.name}"`);
+  assert.equal(manifest.action.default_title, 'Chrome Agent Shell');
+
+  const fx = await fixture({ html: '<body><h1>name</h1></body>', viewport: { width: 900, height: 600 } });
+  t.after(() => fx.close());
+
+  const manifestName = await fx.sw.evaluate(() => chrome.runtime.getManifest().name);
+  assert.equal(manifestName, 'Chrome Agent Shell', 'Chrome reads the renamed manifest');
+
+  const panel = await fx.env.context.newPage();
+  await panel.setViewportSize({ width: 380, height: 700 });
+  await panel.goto(`chrome-extension://${EXT_ID}/src/panel.html`, { waitUntil: 'domcontentloaded' });
+  assert.equal(await panel.title(), 'Chrome Agent Shell', 'the panel title is the product name');
+
+  const guide = await fx.env.context.newPage();
+  await guide.goto(`chrome-extension://${EXT_ID}/src/setup.html`, { waitUntil: 'domcontentloaded' });
+  assert.match(await guide.textContent('h1'), /Chrome Agent Shell/, 'the guide heading is the product name');
+
+  // The README opens with the same name, not the slug.
+  const readme = fs.readFileSync(path.join(EXT_PATH, '..', 'README.md'), 'utf8');
+  assert.match(readme.split('\n')[0], /^# Chrome Agent Shell$/, 'the README starts with the product name');
+
+  console.log('G-PanelStyle name:', JSON.stringify({ manifestName, panel: await panel.title() }));
+});

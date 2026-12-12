@@ -261,7 +261,10 @@ export function handshakeWithHost(hostName = NATIVE_HOST) {
       } else {
         finish({
           ok: false,
-          code: message?.code ?? 'HOST_REFUSED',
+          code: 'HOST_REFUSED',
+          // The host's own reason, kept separate: the daemon not running and a
+          // broken install are both refusals, and need different instructions.
+          hostCode: message?.code ?? null,
           message: message?.message ?? 'the host refused to hand over a session',
         });
       }
@@ -288,6 +291,31 @@ export function handshakeWithHost(hostName = NATIVE_HOST) {
 }
 
 /**
+ * Which piece of setup is missing, from the failure the host produced.
+ *
+ *   no-host        nothing is registered on disk for Chrome to launch
+ *   unreachable    the host is there and says the daemon is not running
+ *   host-error     the host ran but did not answer
+ *   no-secret      the host answered and refused to hand over a session
+ */
+function classifyHostFailure(answer = {}) {
+  const message = String(answer.message ?? '');
+  const code = String(answer.code ?? '');
+
+  if (code === 'HOST_UNAVAILABLE') return 'no-host';
+  if (code === 'HOST_TIMEOUT' || code === 'HOST_SEND_FAILED') return 'host-error';
+  if (code === 'HOST_DISCONNECTED' && /not found|forbidden|not installed|no such/i.test(message)) {
+    return 'no-host';
+  }
+  if (code === 'HOST_REFUSED' && /DAEMON_NOT_RUNNING|DAEMON_STALE|session file/i.test(`${answer.hostCode ?? ''} ${message}`)) {
+    return 'unreachable';
+  }
+  if (code === 'HOST_REFUSED') return 'host-error';
+  if (code === 'HOST_DISCONNECTED') return 'host-error';
+  return 'no-secret';
+}
+
+/**
  * Configure from the host when it is available, otherwise fall back to whatever is
  * already stored. Called on every boot, so a daemon restart is picked up without a
  * reload - the port and secret in the session file are the current ones.
@@ -298,9 +326,17 @@ export async function configureFromHost({ hostName = NATIVE_HOST } = {}) {
     // Keep any stored configuration working; only report why the host path failed.
     health = {
       ...health,
-      state: answer.code === 'HOST_UNAVAILABLE' ? 'no-host' : 'no-secret',
+      // Classified by what Chrome and the host actually said, not by which call
+      // returned. "Specified native messaging host not found" arrives as a
+      // disconnect, and reporting that as "installed but no secret" told a person
+      // with nothing installed to re-run an installer they never ran.
+      state: classifyHostFailure(answer),
       detail: String(answer.message ?? answer.code ?? '').slice(0, 300),
-      hostError: { code: answer.code ?? null, message: String(answer.message ?? '').slice(0, 300) },
+      hostError: {
+        code: answer.code ?? null,
+        hostCode: answer.hostCode ?? null,
+        message: String(answer.message ?? '').slice(0, 300),
+      },
       lastAttemptAt: now(),
     };
     await push({ step: 'native-host-unavailable', code: answer.code, message: answer.message });

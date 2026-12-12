@@ -21,9 +21,18 @@
 
 .doc h2 {
   margin: 26px 0 8px;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 660;
   color: var(--ink);
+}
+
+/* Options under a step: Homebrew, then the clone. Smaller than the h2 that owns
+ * them, because they are alternatives rather than new sections. */
+.doc h3 {
+  margin: 16px 0 6px;
+  font-size: 12.5px;
+  font-weight: 640;
+  color: var(--muted);
 }
 
 .doc .lede {
