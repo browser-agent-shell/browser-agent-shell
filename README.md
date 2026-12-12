@@ -301,7 +301,7 @@ only step that writes outside the Homebrew prefix, into each browser's
 `NativeMessagingHosts` folder. `--dry-run` prints the paths first, `--uninstall`
 removes them.
 
-### From a clone
+### From a clone (macOS and Linux)
 
 ```sh
 git clone https://github.com/vuvv-dev/chrome-agent-shell
@@ -309,6 +309,27 @@ cd chrome-agent-shell
 sh install.sh                 # native messaging host, for Chrome, Chromium, Edge, Brave
 node daemon/mcp/server.mjs    # the MCP server and the loopback bridge
 ```
+
+### Windows
+
+There is no Homebrew on Windows, and Windows has no `NativeMessagingHosts` folder:
+each browser reads a per-user **registry** value whose data is the path of a JSON
+manifest. A PowerShell script does the same four steps the macOS installer does.
+
+```powershell
+winget install OpenJS.NodeJS.LTS     # if Node 22+ is not already installed
+git clone https://github.com/vuvv-dev/chrome-agent-shell
+cd chrome-agent-shell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
+```
+
+It writes a launcher to `%LOCALAPPDATA%\chrome-agent-shell\native-host.cmd`, writes
+the manifest beside it, and registers it for Chrome, Chromium, Edge and Brave.
+`-DryRun` prints every path first; `-Uninstall` removes the registry values.
+
+**Not verified on Windows.** The registry keys and the manifest shape are asserted by
+unit tests, but no one has run this on a Windows machine. See
+[Known limitations](#10-known-limitations).
 
 ### Then
 
@@ -420,6 +441,10 @@ These are real and unfixed. They are listed here rather than discovered later.
   logins, your 40 tabs and your sites' CSP. The first real run is a manual step.
 - **Single display.** Nothing has been verified on a second monitor at a different
   device pixel ratio.
+- **Windows is untested.** `scripts/install-windows.ps1` and the registry registrations
+  have never been executed on Windows. The keys, the manifest shape and the script's
+  copy of the keys are covered by unit tests, so a typo would be caught, but nothing
+  here proves that Chrome launches the host on a real Windows machine.
 
 ---
 

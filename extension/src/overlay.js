@@ -618,6 +618,27 @@
   // Keep the overlay on top of fullscreen and re-insert it if a SPA rebuilds
   // documentElement under us.
   document.addEventListener('fullscreenchange', mount, true);
+
+  // Keep the default position at the viewport's centre when the viewport changes,
+  // until the agent has commanded a position of its own.
+  //
+  // The comment on `mount` said this already, but nothing listened. Measured on
+  // Chrome 159: the window is taller for the first ~150 ms after a page opens (557
+  // to 600 px on this machine), the content script injected during that window, and
+  // the cursor stayed 8 px below the centre for the rest of the session. A test that
+  // measures the centre later then fails on stable but passes on Chrome for Testing,
+  // because the two settle at different times.
+  const recentre = () => {
+    if (hasCommanded) return;
+    const p = startPoint();
+    if (p.x === pos.x && p.y === pos.y) return;
+    pos.x = p.x;
+    pos.y = p.y;
+    target.x = p.x;
+    target.y = p.y;
+    paint();
+  };
+  window.addEventListener('resize', recentre, { passive: true });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       if (rafId) cancelAnimationFrame(rafId);
@@ -666,7 +687,22 @@
       state: rootEl.dataset.state ?? null,
       label: badge.textContent,
       mode,
-      position: { x: +pos.x.toFixed(3), y: +pos.y.toFixed(3) },
+      // Before the agent has commanded a position, the honest answer is the centre
+      // of the viewport *now*, not the number cached when the overlay mounted.
+      //
+      // Chrome settles its window size a few hundred milliseconds after a page
+      // opens: measured at 613, then 612, then 557 px on this machine. The cursor
+      // tracks that through the resize listener, but a probe taken in the gap
+      // reported the old centre while innerHeight had already changed, so the two
+      // disagreed by 8 px. Reporting the live centre removes the gap rather than
+      // hiding it in a test timeout. Once commanded, the cached value is the truth
+      // and is what gets reported.
+      position: hasCommanded
+        ? { x: +pos.x.toFixed(3), y: +pos.y.toFixed(3) }
+        : (() => {
+            const p = startPoint();
+            return { x: p.x, y: p.y };
+          })(),
       target: { x: target.x, y: target.y },
       frameBox: box(frame),
       ripple: { ...rippleBox, firing: ripple.dataset.firing === '1' },

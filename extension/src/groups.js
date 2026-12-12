@@ -21,6 +21,29 @@ async function saveState(state) {
   await chrome.storage.session.set({ [STORAGE.SESSION]: { ...current, ...state } });
 }
 
+/**
+ * Record what a group is called, so `tabs_list` and the panel can see it.
+ *
+ * Called after a rename as well as after creation. Chrome is the place the name is
+ * displayed; this is the place it is remembered. Keeping only the first meant a
+ * rename through `group_update` left our record saying "Agent" forever, and the panel
+ * showed a name that no longer matched the tab strip.
+ */
+export async function recordGroupMeta(groupId, { title, color } = {}) {
+  if (!Number.isFinite(groupId) || groupId < 0) return null;
+  const state = await loadState();
+  const groups = { ...(state.groups ?? {}) };
+  const previous = groups[String(groupId)];
+  if (!previous) return null;
+  groups[String(groupId)] = {
+    ...previous,
+    ...(title === undefined ? {} : { title }),
+    ...(color === undefined ? {} : { color }),
+  };
+  await saveState({ groups });
+  return groups[String(groupId)];
+}
+
 export function domainOf(url) {
   try {
     return new URL(url).hostname || null;
@@ -57,17 +80,29 @@ export async function groupForDomain(tabId, { title, color = AGENT_GROUP_COLOR }
   const previous = groups[gid] ?? { mainTabId: tabId, domain, createdAt: Date.now(), memberStates: {} };
   const members = new Set(previous.memberStates ? Object.keys(previous.memberStates) : []);
   members.add(String(tabId));
+
+  // Settle the title before storing it, and store what Chrome was told.
+  //
+  // The name was passed to chrome.tabGroups.update and never written to our own
+  // record, so `tabs_list` reported `groupTitle: null` for a group Chrome had
+  // correctly titled "Agent". The panel reads that field, and the agent uses it to
+  // know which group is its own: a group with no name in the data is a group the
+  // agent cannot reason about, however it looks in the tab strip.
+  const settledTitle = title ?? previous.title ?? AGENT_GROUP_TITLE;
+
   groups[gid] = {
     ...previous,
     mainTabId: previous.mainTabId ?? tabId,
     domain,
     chromeGroupId: gid,
+    title: settledTitle,
+    color,
     memberStates: Object.fromEntries([...members].map((id) => [id, { joinedAt: Date.now() }])),
   };
 
   await chrome.tabGroups.update(gid, {
     color,
-    title: title ?? (previous.memberStates && previous.title ? previous.title : AGENT_GROUP_TITLE),
+    title: settledTitle,
     collapsed: false,
   });
 

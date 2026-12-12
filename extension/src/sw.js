@@ -738,6 +738,8 @@ async function groupUpdate({ tabId, title, color, collapsed } = {}) {
       ...(color ? { color } : {}),
       ...(collapsed !== undefined ? { collapsed } : {}),
     });
+    // Keep our own record in step with what Chrome now shows.
+    await groups.recordGroupMeta(grouped.groupId, { title, color }).catch(() => null);
   }
   await logOk('group_update', { tabId: id, title, color }, started);
   return { tabId: id, ...grouped };

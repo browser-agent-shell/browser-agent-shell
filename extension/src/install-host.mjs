@@ -36,6 +36,64 @@ const LINUX_CONFIG_DIRS = {
   brave: '.config/BraveSoftware/Brave-Browser',
 };
 
+/**
+ * Windows registry keys, one per browser.
+ *
+ * Windows has no NativeMessagingHosts folder. Each browser reads a registry value
+ * whose *name* is the host name and whose *data* is the absolute path to a JSON
+ * manifest. Current-user keys, because installing for every user would need an
+ * elevation prompt for something that only affects the person running it.
+ */
+const WIN_REGISTRY_KEYS = {
+  chrome: 'HKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts',
+  chromium: 'HKEY_CURRENT_USER\\Software\\Chromium\\NativeMessagingHosts',
+  edge: 'HKEY_CURRENT_USER\\Software\\Microsoft\\Edge\\NativeMessagingHosts',
+  brave: 'HKEY_CURRENT_USER\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts',
+};
+
+/** The JSON Chrome reads for a host on macOS and Linux. */
+function buildManifest({ hostPath, id }) {
+  return {
+    name: HOST_NAME,
+    description: HOST_DESCRIPTION,
+    path: hostPath,
+    type: 'stdio',
+    allowed_origins: [`chrome-extension://${id}/`],
+  };
+}
+
+/**
+ * What Windows needs, as data rather than as registry writes.
+ *
+ * Two things go into the registry per browser: a key that does not exist by default,
+ * and a value whose name is the host name and whose data is the absolute path of a
+ * JSON manifest. The manifest itself is an ordinary file, written wherever the caller
+ * chooses; only its location is recorded in the registry.
+ *
+ * Returning data rather than writing means this can be asserted on any platform. The
+ * writing lives in scripts/install-windows.ps1, which is the only place that can run
+ * `reg add`, and is the only part of this that has never been executed on Windows.
+ *
+ * @returns {{browser: string, key: string, valueName: string, data: string}[]}
+ */
+export function buildWindowsRegistrations({ extensionPath, manifestPath, extensionId } = {}) {
+  const id = extensionId ?? resolveExtensionId(extensionPath);
+  if (!/^[a-p]{32}$/.test(id)) {
+    throw new Error(`extension id must be 32 characters a-p, got "${id}"`);
+  }
+  if (typeof manifestPath !== 'string' || !/^[A-Za-z]:\\|^\\\\/.test(manifestPath)) {
+    // Chrome resolves this path itself, from the registry, with no working directory
+    // to help it. A relative path would register cleanly and fail at launch.
+    throw new Error(`manifestPath must be an absolute Windows path, got "${manifestPath}"`);
+  }
+  return Object.entries(WIN_REGISTRY_KEYS).map(([browser, key]) => ({
+    browser,
+    key,
+    valueName: HOST_NAME,
+    data: manifestPath,
+  }));
+}
+
 /** The extension id this checkout always has, from manifest.json's `key`. */
 export function resolveExtensionId(extensionPath) {
   const manifestPath = path.join(extensionPath, 'manifest.json');
@@ -72,18 +130,17 @@ export function buildHostManifests({
     throw new Error(`hostPath must be absolute, got "${hostPath}"`);
   }
 
+  // Windows does not use this shape at all: it stores the path to the manifest in
+  // the registry instead of looking in a folder. See buildWindowsRegistrations.
   let dirs;
   if (platform === 'darwin') dirs = MAC_APP_DIRS;
   else if (platform === 'linux') dirs = LINUX_CONFIG_DIRS;
-  else throw new Error(`unsupported platform "${platform}"; only darwin and linux have documented paths`);
+  else throw new Error(
+    `unsupported platform "${platform}" here; Windows registers the host in the registry, ` +
+      'so use buildWindowsRegistrations() on that platform',
+  );
 
-  const manifest = {
-    name: HOST_NAME,
-    description: HOST_DESCRIPTION,
-    path: hostPath,
-    type: 'stdio',
-    allowed_origins: [`chrome-extension://${id}/`],
-  };
+  const manifest = buildManifest({ hostPath, id });
 
   const manifests = {};
   for (const relative of Object.values(dirs)) {
@@ -111,7 +168,28 @@ function parseArgs(argv) {
   return options;
 }
 
+/**
+ * `--print-windows-plan=<json>`: emit what Windows should write, as JSON on stdout.
+ *
+ * The PowerShell installer cannot import this file, so it asks for the data. One
+ * implementation of the registry keys and the manifest shape, two front ends: the
+ * shell script for macOS and Linux, and the PowerShell script for Windows. A second
+ * copy of the key names in PowerShell is a second place to be wrong.
+ */
+function printWindowsPlan(argv) {
+  const arg = argv.find((a) => a.startsWith('--print-windows-plan='));
+  if (!arg) return false;
+  const options = JSON.parse(arg.slice('--print-windows-plan='.length));
+  const plan = {
+    manifest: buildManifest({ hostPath: options.hostPath, id: resolveExtensionId(options.extensionPath) }),
+    registrations: buildWindowsRegistrations(options),
+  };
+  process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+  return true;
+}
+
 function main(argv) {
+  if (printWindowsPlan(argv)) return;
   const options = parseArgs(argv);
   if (options.help) {
     process.stdout.write(

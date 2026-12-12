@@ -185,26 +185,53 @@ function renderSetup() {
   // is serving until the daemon starts. The native host now starts one on demand, so
   // the honest instruction at this point is "open the panel again", not "run a
   // command and keep the terminal open".
+  const platform = detectPlatform();
+
   if (relayInstalled) {
     els.setupStep1Title.textContent = 'Start the daemon';
-    els.setupStep1Note.textContent = isMac()
-      ? 'The native host starts it for you; press Check again. To run it yourself, run the command below.'
-      : 'Press Check again; the host starts it. Or run the command below yourself.';
-    els.setupCmd.textContent = isMac() ? 'chrome-agent-shell' : 'node daemon/mcp/server.mjs';
+    els.setupStep1Note.textContent =
+      'The native host starts it for you; press Check again. To run it yourself, use the command below.';
+    els.setupCmd.textContent =
+      platform === 'macos' ? 'chrome-agent-shell' : 'node daemon/mcp/server.mjs --serve';
   } else {
     els.setupStep1Title.textContent = 'Install the daemon';
-    els.setupStep1Note.textContent = isMac()
-      ? 'In a terminal. Homebrew brings its own Node, so nothing else is needed.'
-      : 'In a terminal. Requires Node 22 or newer.';
-    els.setupCmd.textContent = isMac()
-      ? [
-          'brew tap vuvv-dev/chrome-agent-shell',
-          'brew trust vuvv-dev/chrome-agent-shell',
-          'brew install chrome-agent-shell',
-          'chrome-agent-shell-setup',
-        ].join('\n')
-      : 'git clone https://github.com/vuvv-dev/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh';
+    els.setupStep1Note.textContent = {
+      macos: 'In a terminal. Homebrew brings its own Node, so nothing else is needed.',
+      windows: 'In PowerShell. Needs Node 22 or newer: winget install OpenJS.NodeJS.LTS',
+      linux: 'In a terminal. Requires Node 22 or newer.',
+    }[platform];
+    els.setupCmd.textContent = {
+      macos: [
+        'brew tap vuvv-dev/chrome-agent-shell',
+        'brew trust vuvv-dev/chrome-agent-shell',
+        'brew install chrome-agent-shell',
+        'chrome-agent-shell-setup',
+      ].join('\n'),
+      // Windows has no Homebrew, and no NativeMessagingHosts folder: the script
+      // writes a launcher, writes the manifest, and registers it in the registry.
+      windows: [
+        'git clone https://github.com/vuvv-dev/chrome-agent-shell',
+        'cd chrome-agent-shell',
+        'powershell -ExecutionPolicy Bypass -File scripts\\install-windows.ps1',
+      ].join('\n'),
+      linux: 'git clone https://github.com/vuvv-dev/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh',
+    }[platform];
   }
+}
+
+/**
+ * Which install path to show.
+ *
+ * `navigator.platform` is deprecated and lies on some Chromium builds, but the
+ * replacement, `userAgentData.platform`, is not available everywhere either. Reading
+ * both and preferring the modern one covers the browsers this extension actually runs
+ * in without guessing from the user agent string.
+ */
+function detectPlatform() {
+  const raw = (navigator.userAgentData?.platform ?? navigator.platform ?? '').toLowerCase();
+  if (/win/.test(raw)) return 'windows';
+  if (/mac/.test(raw)) return 'macos';
+  return 'linux';
 }
 
 /** macOS is the platform with a packaged install; everywhere else uses the clone. */

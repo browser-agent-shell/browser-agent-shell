@@ -240,3 +240,44 @@ test('G-Ownership 4: an action on a tab that never got the content script inject
 
   console.log('G-Ownership 4:', JSON.stringify({ scroll: scroll.scrolled, visible: probe.visible }));
 });
+
+test('G-Ownership 5: the agent group is named, and the name survives a rename', async (t) => {
+  // Reported from use: "khi mở tab mới mà không gộp vào group agent à?" The tab in
+  // question had been opened with group:false, so that part was my own call. Looking
+  // into it found a real bug next door: the group was titled "Agent" in Chrome, but
+  // our own record never stored the title, so tabs_list said groupTitle: null. The
+  // panel reads that field, and an agent reading the tab list could not tell which
+  // group was its own.
+  const fx = await fixture({ html: PAGE, viewport: { width: 1000, height: 700 } });
+  t.after(() => fx.close());
+
+  const created = await fx.call('tabsCreate', { url: `${fx.origin}/grouped`, group: true });
+  assert.ok(created?.groupId >= 0, `tabs_create did not group: ${JSON.stringify(created)}`);
+
+  const chromeSays = await fx.sw.evaluate(async (tabId) => {
+    const tab = await chrome.tabs.get(tabId);
+    const group = tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+    return { title: group?.title ?? null, color: group?.color ?? null };
+  }, created.tabId);
+  assert.equal(chromeSays.title, 'Agent', 'Chrome shows the group title');
+  assert.equal(chromeSays.color, 'blue', 'and the agent colour');
+
+  const listed = await fx.call('tabsList');
+  const row = (listed.tabs ?? []).find((tab) => tab.tabId === created.tabId);
+  assert.equal(row?.groupTitle, 'Agent', `tabs_list must report the name, got ${JSON.stringify(row?.groupTitle)}`);
+
+  // A rename has to be remembered too, or the panel keeps showing the old name.
+  await fx.call('tabsSelect', created.tabId);
+  await fx.call('groupUpdate', { tabId: created.tabId, title: 'Research' });
+  const afterRename = await fx.call('tabsList');
+  const renamed = (afterRename.tabs ?? []).find((tab) => tab.tabId === created.tabId);
+  assert.equal(renamed?.groupTitle, 'Research', `a rename was not recorded: ${JSON.stringify(renamed?.groupTitle)}`);
+
+  const chromeAfter = await fx.sw.evaluate(async (tabId) => {
+    const tab = await chrome.tabs.get(tabId);
+    return (await chrome.tabGroups.get(tab.groupId).catch(() => null))?.title ?? null;
+  }, created.tabId);
+  assert.equal(chromeAfter, 'Research', 'and Chrome agrees with our record');
+
+  console.log('G-Ownership 5:', JSON.stringify({ groupId: created.groupId, title: renamed?.groupTitle }));
+});

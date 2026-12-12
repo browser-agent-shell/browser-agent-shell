@@ -365,3 +365,50 @@ test('G-PanelStyle: the icon fills its canvas, so it does not look smaller than 
 
   console.log('G-PanelStyle icon fill: ok');
 });
+
+test('G-PanelStyle: the setup block offers Windows a path that exists on Windows', async (t) => {
+  // "trong extension chưa có cài đặt cho windows à??" It showed Homebrew everywhere,
+  // and Windows has no Homebrew and no NativeMessagingHosts folder. The panel now
+  // reads the platform and offers the registry installer there.
+  //
+  // navigator.platform is stubbed rather than the real machine: the gate runs on
+  // macOS and the point is what a Windows user would see.
+  const fx = await fixture({ html: '<body><h1>win</h1></body>', viewport: { width: 900, height: 700 } });
+  t.after(() => fx.close());
+
+  const panel = await fx.env.context.newPage();
+  await panel.setViewportSize({ width: 380, height: 900 });
+  await panel.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true });
+    Object.defineProperty(navigator, 'userAgentData', { get: () => undefined, configurable: true });
+  });
+  await panel.goto(`chrome-extension://${EXT_ID}/src/panel.html`, { waitUntil: 'domcontentloaded' });
+  await panel.waitForTimeout(900);
+
+  const seen = await panel.evaluate(() => ({
+    cmd: document.getElementById('setup-cmd')?.textContent ?? '',
+    note: document.getElementById('setup-step1-note')?.textContent ?? '',
+    shown: !document.getElementById('setup')?.hidden,
+  }));
+
+  assert.equal(seen.shown, true, 'the setup block is shown when no daemon is reachable');
+  assert.match(seen.cmd, /install-windows\.ps1/, `Windows must be offered the PowerShell installer: ${seen.cmd}`);
+  assert.match(seen.cmd, /powershell/i, 'and the command that runs it');
+  assert.doesNotMatch(seen.cmd, /brew/, `no Homebrew on Windows: ${seen.cmd}`);
+  assert.match(seen.note, /winget/i, 'and how to get Node, since there is no brew dependency to pull it in');
+
+  // The macOS path must still be the Homebrew one, so the branch did not overwrite it.
+  const mac = await fx.env.context.newPage();
+  await mac.setViewportSize({ width: 380, height: 900 });
+  await mac.addInitScript(() => {
+    Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel', configurable: true });
+    Object.defineProperty(navigator, 'userAgentData', { get: () => undefined, configurable: true });
+  });
+  await mac.goto(`chrome-extension://${EXT_ID}/src/panel.html`, { waitUntil: 'domcontentloaded' });
+  await mac.waitForTimeout(900);
+  const macCmd = await mac.evaluate(() => document.getElementById('setup-cmd')?.textContent ?? '');
+  assert.match(macCmd, /brew install chrome-agent-shell/, `macOS must keep Homebrew: ${macCmd}`);
+  assert.doesNotMatch(macCmd, /powershell/, 'and must not be offered the Windows script');
+
+  console.log('G-PanelStyle platform:', JSON.stringify({ windows: seen.cmd.split('\n').pop(), mac: macCmd.split('\n')[0] }));
+});

@@ -116,3 +116,97 @@ test('the CLI --dry-run prints manifests and writes nothing', () => {
     fs.rmSync(home, { recursive: true, force: true });
   }
 });
+
+// Windows does not use a NativeMessagingHosts folder: each browser reads a per-user
+// registry value whose data is the path of a JSON manifest. That is a different shape,
+// not a different path, so it gets its own builder and its own tests.
+//
+// The PowerShell installer cannot import this module, so it asks for the plan as JSON.
+// These tests pin both: the data, and the fact that the script asks for it rather than
+// keeping a second copy of the registry keys.
+
+test('windows: registrations cover four browsers, per user, with the host name as the value', async () => {
+  const { buildWindowsRegistrations } = await import('../../extension/src/install-host.mjs');
+  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\com.chrome_agent_shell.json';
+  const plan = buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath });
+
+  assert.equal(plan.length, 4, `expected four browsers, got ${plan.length}`);
+  assert.deepEqual(plan.map((r) => r.browser).sort(), ['brave', 'chrome', 'chromium', 'edge']);
+
+  for (const entry of plan) {
+    // HKEY_CURRENT_USER, not HKEY_LOCAL_MACHINE: installing for every user would need
+    // an elevation prompt for something that affects only the person running it.
+    assert.match(entry.key, /^HKEY_CURRENT_USER\\Software\\/, `wrong hive: ${entry.key}`);
+    assert.match(entry.key, /\\NativeMessagingHosts$/, `wrong key shape: ${entry.key}`);
+    assert.equal(entry.valueName, HOST_NAME, 'the value name is the host name');
+    assert.equal(entry.data, manifestPath, 'the value points at the manifest');
+  }
+
+  // The documented vendor paths, asserted literally: this is registry data that cannot
+  // be discovered by trying it, so a typo has to be caught here.
+  const byBrowser = Object.fromEntries(plan.map((r) => [r.browser, r.key]));
+  assert.equal(byBrowser.chrome, 'HKEY_CURRENT_USER\\Software\\Google\\Chrome\\NativeMessagingHosts');
+  assert.equal(byBrowser.chromium, 'HKEY_CURRENT_USER\\Software\\Chromium\\NativeMessagingHosts');
+  assert.equal(byBrowser.edge, 'HKEY_CURRENT_USER\\Software\\Microsoft\\Edge\\NativeMessagingHosts');
+  assert.equal(byBrowser.brave, 'HKEY_CURRENT_USER\\Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts');
+});
+
+test('windows: a relative manifest path is refused, because Chrome resolves it itself', async () => {
+  const { buildWindowsRegistrations } = await import('../../extension/src/install-host.mjs');
+  assert.throws(
+    () => buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath: 'com.chrome_agent_shell.json' }),
+    /absolute Windows path/,
+    'a relative path would register cleanly and fail when Chrome launches the host',
+  );
+  // UNC paths are absolute too, and a user with a redirected profile will have one.
+  const unc = buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath: '\\\\server\\share\\host.json' });
+  assert.equal(unc[0].data, '\\\\server\\share\\host.json');
+});
+
+test('windows: the registry keys in the PowerShell script match this module', async () => {
+  // Two front ends, one source of truth. A second copy of the key names in PowerShell
+  // is a second place to be wrong, and nothing on macOS would ever execute it.
+  const { buildWindowsRegistrations } = await import('../../extension/src/install-host.mjs');
+  const ps1 = fs.readFileSync(path.join(ROOT, 'scripts/install-windows.ps1'), 'utf8');
+
+  const plan = buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath: 'C:\\x\\host.json' });
+  for (const entry of plan) {
+    const hkcu = entry.key.replace(/^HKEY_CURRENT_USER/, 'HKCU:').replace(/\\/g, '\\');
+    assert.ok(
+      ps1.includes(hkcu) || ps1.includes(entry.key),
+      `install-windows.ps1 does not mention ${entry.key}`,
+    );
+  }
+});
+
+test('windows: the plan JSON the script consumes is valid and complete', async () => {
+  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\com.chrome_agent_shell.json';
+  const hostPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\native-host.cmd';
+
+  const out = spawnSync(
+    process.execPath,
+    [
+      path.join(EXTENSION, 'src', 'install-host.mjs'),
+      `--print-windows-plan=${JSON.stringify({ extensionPath: EXTENSION, manifestPath, hostPath })}`,
+    ],
+    { encoding: 'utf8' },
+  );
+
+  assert.equal(out.status, 0, `the plan command failed: ${out.stderr}`);
+  const plan = JSON.parse(out.stdout);
+
+  assert.equal(plan.manifest.name, HOST_NAME);
+  assert.equal(plan.manifest.type, 'stdio');
+  assert.equal(plan.manifest.path, hostPath, 'the manifest points at the .cmd launcher');
+  assert.deepEqual(plan.manifest.allowed_origins, [`chrome-extension://${expectedExtensionId()}/`]);
+  assert.equal(plan.registrations.length, 4);
+});
+
+test('windows: buildHostManifests refuses win32 and says what to use instead', async () => {
+  const { buildHostManifests } = await import('../../extension/src/install-host.mjs');
+  assert.throws(
+    () => buildHostManifests({ extensionPath: EXTENSION, hostPath: '/abs/native-host.sh', platform: 'win32' }),
+    /Windows registers the host in the registry/,
+    'the old message said only that the platform was unsupported, which was a dead end',
+  );
+});
