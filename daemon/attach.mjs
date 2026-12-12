@@ -1,0 +1,113 @@
+// Attach to a daemon that is already running, instead of starting a second one.
+//
+// The problem this solves, measured: an MCP client that spawns
+// `daemon/mcp/server.mjs` while the extension's daemon is up dies immediately with
+//
+//     Error: listen EADDRINUSE: address already in use 127.0.0.1:8899
+//     exit code 1
+//
+// which makes the tool unusable in exactly the setup every user has: the native host
+// has already started a daemon, and now Claude Code or Codex wants its own MCP
+// server. Two processes cannot both own the bridge, and the bridge is the one thing
+// the extension polls, so the second one has to be a client of the first.
+//
+// So this speaks the same signed HTTP the daemon verifies, using the secret from the
+// session file that the native host already provisioned. No new port, no second
+// queue, no second idea of which tab the agent is on.
+
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+const sha256Hex = (text) => crypto.createHash('sha256').update(text ?? '').digest('hex');
+
+function hmacHex(secret, message) {
+  return crypto.createHmac('sha256', secret).update(String(message)).digest('hex');
+}
+
+/** The string both sides sign, matching daemon/pairing.mjs. */
+function signaturePayload({ nonce, ts, method, path, bodyHash }) {
+  return `${nonce}.${ts}.${String(method).toUpperCase()}.${path}.${bodyHash}`;
+}
+
+/**
+ * A bridge-shaped client for a daemon this process did not start.
+ *
+ * Shaped like the local bridge object on purpose: `callTool({tool, args})` resolving
+ * to `{ok: true, result}` or `{ok: false, code, message}`. Everything upstream, the
+ * MCP server included, cannot tell the difference, which is what makes it possible to
+ * drop in without a second code path in the protocol layer.
+ */
+export function createAttachedBridge({ port, host = '127.0.0.1', secret, version = null, timeoutMs = 120000 } = {}) {
+  if (!secret) throw new Error('createAttachedBridge needs the daemon secret');
+  const base = `http://${host}:${port}`;
+
+  async function signedFetch(method, pathname, body) {
+    const challenge = await fetch(`${base}/challenge`, { signal: AbortSignal.timeout(10000) });
+    if (!challenge.ok) throw new Error(`challenge failed: HTTP ${challenge.status}`);
+    const { nonce } = await challenge.json();
+    if (!nonce) throw new Error('challenge returned no nonce');
+
+    const raw = body === undefined ? '' : JSON.stringify(body);
+    const ts = Date.now();
+    const bodyHash = sha256Hex(raw);
+    const hmac = hmacHex(secret, signaturePayload({ nonce, ts, method, path: pathname, bodyHash }));
+
+    const res = await fetch(`${base}${pathname}`, {
+      method,
+      headers: {
+        'content-type': 'application/json',
+        'x-cas-nonce': nonce,
+        'x-cas-ts': String(ts),
+        'x-cas-hmac': hmac,
+      },
+      body: method === 'GET' ? undefined : raw,
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const parsed = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(`${pathname} failed: HTTP ${res.status} ${parsed?.message ?? ''}`.trim());
+    }
+    return parsed;
+  }
+
+  return {
+    /** Same contract as the local bridge's callTool. */
+    async callTool({ tool, args = {} } = {}) {
+      const answer = await signedFetch('POST', '/call', { tool, args });
+      if (!answer || typeof answer !== 'object') {
+        return { ok: false, code: 'BAD_RESPONSE', message: 'the daemon returned no body' };
+      }
+      if (answer.ok === false) {
+        return { ok: false, code: answer.code ?? 'ERROR', message: answer.message ?? 'the daemon refused' };
+      }
+      return { ok: true, result: answer.result };
+    },
+    /** Present so callers can report what they are talking to. */
+    status: () => ({ attached: true, url: base, port, version }),
+    url: base,
+    port,
+    version,
+    async close() {
+      /* the daemon belongs to someone else; leaving is enough */
+    },
+  };
+}
+
+/**
+ * The secret and port of a daemon that is already listening, or null.
+ *
+ * Reads the session file the native host hands to the extension, so both sides use
+ * one credential that the person never typed.
+ */
+export function readAttachableSession({ sessionPath, isAlive } = {}) {
+  if (!sessionPath) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(sessionPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  if (!Number.isInteger(parsed?.port) || typeof parsed?.secret !== 'string') return null;
+  if (typeof isAlive === 'function' && !isAlive(parsed)) return null;
+  return parsed;
+}

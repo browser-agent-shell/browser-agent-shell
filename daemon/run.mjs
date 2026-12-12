@@ -7,9 +7,10 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { createBridge, defaultPort } from './bridge.mjs';
+import { createAttachedBridge, readAttachableSession } from './attach.mjs';
 import { auditPath } from './audit.mjs';
 import * as pairings from './pairing.mjs';
-import { clearSession, stateDir, writeSession } from './session.mjs';
+import { clearSession, isAlive, sessionPath, stateDir, writeSession } from './session.mjs';
 import { resolveExtensionId } from '../extension/src/install-host.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -73,13 +74,51 @@ export async function startDaemon({
   // Skipped entirely when CAS_BRIDGE_SECRET is set, and never called by tests.
   const adopted = pairings.adoptPersistentSecret();
 
-  const bridge = await createBridge({
-    port,
-    host,
-    jobTimeoutMs,
-    trustedExtensionOrigins,
-    logger,
-  });
+  let bridge;
+  let attached = false;
+  try {
+    bridge = await createBridge({
+      port,
+      host,
+      jobTimeoutMs,
+      trustedExtensionOrigins,
+      logger,
+    });
+  } catch (err) {
+    // The port is taken. Almost always that is not a mistake: the native host has
+    // already started the daemon the extension polls, and this process is an MCP
+    // client's stdio server asking for the same browser. Attaching to that daemon is
+    // the only answer that keeps one queue and one idea of the target tab, and it is
+    // what makes "run any MCP client" true rather than aspirational.
+    //
+    // Anything else (a bad port, a permission error) must still fail loudly.
+    const inUse = err?.code === 'EADDRINUSE' || /EADDRINUSE|address already in use/i.test(String(err?.message ?? err));
+    if (!inUse || serveOnly) throw err;
+
+    const session = readAttachableSession({ sessionPath: sessionPath(), isAlive });
+    if (!session) {
+      // Refuse with the real reason. A bare EADDRINUSE leaves the person reading a
+      // Node stack trace to work out that nothing is running to attach to.
+      throw Object.assign(
+        new Error(
+          `Port ${port} is already in use, and no running daemon published a session file. ` +
+            'Start the daemon once (chrome-agent-shell) or free the port.',
+        ),
+        { code: 'PORT_IN_USE' },
+      );
+    }
+    bridge = createAttachedBridge({
+      port: session.port,
+      host: session.host ?? host,
+      secret: session.secret,
+      version: session.version ?? null,
+    });
+    attached = true;
+    logger(
+      `[cas-daemon] port ${port} is taken by a running daemon; attached to it at ${bridge.url} ` +
+        '(this process is an MCP client, not a second daemon)',
+    );
+  }
 
   // Decide this before `stop` exists: `stop` closes over it, and a const declared
   // after `stop` is in its temporal dead zone if the bridge fails to start and
@@ -92,8 +131,11 @@ export async function startDaemon({
   // the file on exit. Running the suite therefore killed the live daemon's bridge,
   // repeatedly. The rule is now explicit: no AGENT_SHELL_PORT override means this is
   // the real daemon; an override means it is a test or a second instance.
+  // An attached process must never publish or clear the session file: it belongs to
+  // the daemon that owns the bridge, and clearing it on exit would take the extension
+  // offline while that daemon is still perfectly healthy.
   const publishesSession =
-    process.env.CAS_PUBLISH_SESSION === '1' || process.env.AGENT_SHELL_PORT === undefined;
+    !attached && (process.env.CAS_PUBLISH_SESSION === '1' || process.env.AGENT_SHELL_PORT === undefined);
 
   let stopping = false;
   const stop = async (code = 0) => {

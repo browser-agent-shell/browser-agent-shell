@@ -15,7 +15,7 @@ import { capture } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
 import { findElements, pageText as readPageText } from './find.js';
-import { hitTest, scrollApply, scrollSnapshot } from './walker.js';
+import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
 import * as dbg from './debugger.js';
 import * as grant from './grant.js';
@@ -484,7 +484,7 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
   return { ...result, ref: ref ?? null, target: resolved ? { tag: resolved.tag, name: resolved.name } : null };
 }
 
-async function pageType({ tabId, ref, text, submit = false, perKey = false } = {}) {
+async function pageType({ tabId, ref, text, submit = false, perKey = false, replace = false } = {}) {
   const started = Date.now();
   if (!ref) throw new ShellError(ERR.BAD_ARGS, 'page_type needs a ref');
   if (typeof text !== 'string') throw new ShellError(ERR.BAD_ARGS, 'page_type needs text');
@@ -531,6 +531,30 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false } = {
   try {
     result = await withAction(id, async () => {
       await input.click(id, { x: resolved.center.x, y: resolved.center.y });
+      // `replace` selects what is already in the field before typing.
+      //
+      // Without it, insertText lands at the caret and the old value stays. Measured
+      // on Wikipedia's search box: typing "Chrome DevTools Protocol" into a field that
+      // already held text produced "ProtocoChrome Chrome DevTools Protocol", because
+      // each attempt inserted at wherever the click had put the caret. A person would
+      // select all first; the agent had no way to ask for that.
+      if (replace) {
+        // The field is focused by the click above, so a modifier+A reaches it without
+        // needing another element lookup.
+        // Report what has focus (so a wrong element is named, not silently mangled),
+        // then clear it through the same CDP session that will type. See
+        // input.clearField for the two routes that were measured and did not work.
+        const focused = await refs.inject(id, selectAllInFocus, []).catch(() => null);
+        if (!focused?.ok) {
+          throw new ShellError(
+            ERR.BAD_ARGS,
+            `replace needs an editable field; found ${focused?.tag ?? focused?.reason ?? 'nothing focused'}`,
+            { tabId: id, ref },
+          );
+        }
+        await input.clearField(id, focused.length);
+        await sleep(30);
+      }
       return input.type(id, text, { perKey });
     });
   } finally {

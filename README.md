@@ -431,12 +431,15 @@ These are real and unfixed. They are listed here rather than discovered later.
   up to about 30 s to be picked up, because that is the minimum alarm period.
   Options are discussed in `docs/stable-verification.md`.
 - **The stable-channel run is older than the current code.** The full suite last
-  ran green on stable 159 at 119 gates, before the panel redesign. Chrome for
-  Testing 151 is green at 124.
-- **`page_type` inserts at the caret.** It reports how many characters it inserted,
-  which is true, but on a contenteditable that is not the same as replacing existing
-  text. Selecting all first is the caller's job, and on some editors `Cmd+A` does
-  not do what you expect.
+  ran green on stable 159 at 119 gates, before the panel redesign. Both channels are
+  green at the count in [Verification](#9-verification).
+- **`page_type` inserts at the caret by default.** Pass `replace: true` to clear the
+  field first; that is what a "fill this field" task usually means. Without it, typing
+  into a pre-filled input appends, which is right by the letter and wrong in practice.
+  The replace path deletes with Backspace through CDP instead of selecting, because a
+  selection made from the content script does not reach the renderer that types:
+  measured on Wikipedia, both `commands: ['selectAll']` and a page-side
+  `input.select()` reported success and left the old value in place.
 - **Gates use a throwaway profile.** They prove the extension works without your
   logins, your 40 tabs and your sites' CSP. The first real run is a manual step.
 - **Single display.** Nothing has been verified on a second monitor at a different

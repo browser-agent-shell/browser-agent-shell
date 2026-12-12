@@ -1,6 +1,6 @@
 {
   "name": "chrome-agent-shell",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "private": true,
   "type": "module",
   "description": "AI agent control of the user's own Chrome, with a visible side panel, tab group and agent cursor.",

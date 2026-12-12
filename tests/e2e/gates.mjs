@@ -56,6 +56,7 @@ const SPECS = [
   './browser-ux.spec.mjs',
   './policy.spec.mjs',
   './truthful.spec.mjs',
+  './type-replace.spec.mjs',
   './agent-presence.spec.mjs',
   './ownership.spec.mjs',
   './bridge-contract.spec.mjs',

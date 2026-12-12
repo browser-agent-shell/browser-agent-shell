@@ -157,6 +157,39 @@ export async function type(tabId, text, { perKey = false, delayMs = 0 } = {}) {
   });
 }
 
+/**
+ * Clear the focused field, the way a person would.
+ *
+ * Two other routes were tried and both failed, measured rather than assumed:
+ *
+ *   - a key event with `commands: ['selectAll']` returned success and changed nothing;
+ *   - selecting the content in the page (input.select(), which is what a person's Cmd+A
+ *     produces) and then Input.insertText did not replace it either, because a selection
+ *     made from an isolated world does not reach the renderer that insertText consults.
+ *     Typing into Wikipedia's search box produced "tocoChrChrome Chrome web components".
+ *
+ * So this deletes with Backspace, one keystroke per character, through the same CDP
+ * session that will type. Slower and certain, which for a field with an existing value
+ * is the right trade: a fast wrong answer is what this bug was.
+ */
+export async function clearField(tabId, length) {
+  const count = Math.min(Math.max(0, Number(length) || 0), 500);
+  if (!count) return { ok: true, cleared: 0 };
+  return lease.guard(async () => {
+    for (let i = 0; i < count; i++) {
+      await sendCommand(tabId, 'Input.dispatchKeyEvent', {
+        type: 'rawKeyDown',
+        key: 'Backspace',
+        code: 'Backspace',
+        windowsVirtualKeyCode: 8,
+        nativeVirtualKeyCode: 8,
+      });
+      await sendCommand(tabId, 'Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace' });
+    }
+    return { ok: true, cleared: count };
+  });
+}
+
 /** One named key with optional modifiers. */
 export async function key(tabId, { key: name, code, modifiers = [] } = {}) {
   const spec = KEY_CODES[name] ?? (name?.length === 1 ? { code: `Key${name.toUpperCase()}`, windowsVirtualKeyCode: name.toUpperCase().charCodeAt(0) } : null);

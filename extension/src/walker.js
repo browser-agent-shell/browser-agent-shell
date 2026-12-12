@@ -818,6 +818,44 @@ export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {})
  * Used by the overlay path so the cursor cannot sit somewhere no element exists.
  * Returns null when the point is outside the viewport or over nothing.
  */
+/**
+ * Report what has focus, and select its content in the page.
+ *
+ * This can only clear the DOM selection. Whether `Input.insertText` replaces that
+ * selection is decided by the renderer, and a selection made from an isolated world
+ * does not always reach it: measured on Wikipedia, the field kept its old value and the
+ * new text was inserted at the caret. So the caller clears the field through the same
+ * CDP session that will type into it, and this only reports what it found, so a failure
+ * names the element instead of silently mangling the value.
+ *
+ * Self-contained, because executeScript drops module scope.
+ */
+export function selectAllInFocus() {
+  const el = document.activeElement;
+  if (!el) return { ok: false, reason: 'nothing-focused' };
+
+  const tag = el.tagName?.toLowerCase();
+  if (tag === 'input' || tag === 'textarea') {
+    try {
+      el.select();
+      return { ok: true, kind: 'input', length: el.value?.length ?? 0 };
+    } catch (err) {
+      return { ok: false, reason: String(err?.message ?? err) };
+    }
+  }
+
+  if (el.isContentEditable) {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return { ok: true, kind: 'contenteditable', length: range.toString().length };
+  }
+
+  return { ok: false, reason: 'not-editable', tag };
+}
+
 export function hitTest({ x, y }) {
   if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) {
     return { hit: false, reason: 'outside-viewport' };
