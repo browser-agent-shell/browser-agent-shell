@@ -388,4 +388,11 @@ These are real and unfixed. They are listed here rather than discovered later.
 
 ## Licence
 
-Not yet declared.
+AGPL-3.0-only. See [LICENSE](LICENSE).
+
+In plain terms: you may use, modify and redistribute this, including commercially.
+If you run a modified version as a network service, you must publish your changes.
+That last clause is the point here. This extension holds `debugger` access to
+someone's browser; a modified fork that keeps its changes secret could quietly
+stop drawing the overlay, and "the person can always see what the agent is doing"
+would stop being true without anyone being able to check.
