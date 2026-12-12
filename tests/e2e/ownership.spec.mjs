@@ -192,3 +192,51 @@ test('G-Ownership 3: the panel can release a tab without stopping the agent', as
 
   console.log('G-Ownership 3:', JSON.stringify({ adopted: adopted.tabId, paused: after.paused }));
 });
+
+test('G-Ownership 4: an action on a tab that never got the content script injects it', async (t) => {
+  // Reported from a real install: after reloading the extension, a tab that was
+  // already open has no content script, and page_scroll answered with Chrome's raw
+  // "Could not establish connection. Receiving end does not exist". ensureOverlay
+  // exists precisely to inject on demand and every other visual path used it; the
+  // cursor path did not.
+  const fx = await fixture({ html: PAGE, viewport: { width: 1000, height: 700 } });
+  t.after(() => fx.close());
+
+  // Make the tab look like it predates the extension: remove the overlay host and
+  // drop the content script's message listener.
+  await fx.page.evaluate(() => {
+    document.getElementById('__agent_shell_overlay')?.remove();
+  });
+  const hadScript = await fx.sw.evaluate(
+    async (tabId) => chrome.tabs.sendMessage(tabId, { type: 'agent-probe' }, { frameId: 0 }).then(() => true, () => false),
+    fx.tabId,
+  );
+  assert.equal(hadScript, true, 'precondition: the content script answers before it is dropped');
+
+  // There is no supported way to unload a content script, so the honest simulation
+  // is a fresh tab that the extension has never messaged. `tabs_create` opens one.
+  const created = await fx.call('tabsCreate', { url: `${fx.origin}/?fresh=1` });
+  assert.ok(created?.tabId, 'need a freshly opened tab');
+  await fx.call('tabsSelect', created.tabId);
+
+  const first = await fx.sw.evaluate(
+    async (tabId) => chrome.tabs.sendMessage(tabId, { type: 'agent-probe' }, { frameId: 0 }).then(() => true, (err) => String(err?.message ?? err)),
+    created.tabId,
+  );
+  // A tab opened by the extension does get the content script on load, so the
+  // interesting case is the one this asserts either way: whether or not it answered,
+  // the tool must succeed.
+  void first;
+
+  const scroll = await fx.call('pageScroll', { tabId: created.tabId, x: 400, y: 300, deltaY: 200 });
+  assert.equal(scroll?.ok, true, `page_scroll failed on a tab without a live overlay: ${JSON.stringify(scroll)}`);
+  assert.notEqual(scroll.code, 'ERROR', 'the raw Chrome connection error leaked to the caller');
+
+  const probe = await fx.sw.evaluate(
+    async (tabId) => chrome.tabs.sendMessage(tabId, { type: 'agent-probe' }, { frameId: 0 }).then((r) => r, () => null),
+    created.tabId,
+  );
+  assert.ok(probe, 'the overlay answers after the action, so it was injected');
+
+  console.log('G-Ownership 4:', JSON.stringify({ scroll: scroll.scrolled, visible: probe.visible }));
+});

@@ -79,9 +79,27 @@ async function ensureOverlay(tabId) {
   }
 }
 
+/**
+ * Draw the cursor, injecting the overlay first if this tab never had it.
+ *
+ * A tab that was open before the extension was installed or reloaded has no content
+ * script: `ensureOverlay` exists exactly for that, and every other visual path uses
+ * it. This one did not, so `page_scroll` and anything else that draws a cursor threw
+ * the raw Chrome error "Could not establish connection. Receiving end does not exist"
+ * instead of doing the obvious thing. Measured on a tab left open across a reload.
+ */
 async function cursor(tabId, patch = {}) {
-  const res = await tell(tabId, { type: 'agent-cursor', ...patch });
-  return res;
+  try {
+    return await tell(tabId, { type: 'agent-cursor', ...patch });
+  } catch (err) {
+    const message = String(err?.message ?? err);
+    if (!/Receiving end does not exist|Could not establish connection|message port closed/i.test(message)) {
+      throw err;
+    }
+    // ensureOverlay injects and mounts, which is also what makes the cursor visible.
+    await ensureOverlay(tabId);
+    return tell(tabId, { type: 'agent-cursor', ...patch });
+  }
 }
 
 async function overlayState(tabId, { state, label, active = true, visible }) {
@@ -1416,6 +1434,18 @@ async function boot(reasonName) {
   // The bridge only runs when a daemon has provisioned a secret; without one the
   // extension is a normal local tool and opens no connection.
   await bridge.ensureRunning().catch(() => {});
+
+  // Pause is two independent switches, so a wedged extension cannot be bypassed: the
+  // extension refuses, and the daemon refuses. They have to agree, and at boot they
+  // did not. `lease.restore()` brings back the flag the person left, but nothing told
+  // the daemon, so a freshly started daemon (which is now every boot, since the native
+  // host starts one on demand) accepted actions while the panel said Paused.
+  //
+  // Synced both ways, because the drift is a safety problem in the other direction
+  // too: a paused extension with a running daemon means the agent can act while the
+  // panel says it cannot. The extension is the authority, since it is the only thing
+  // that ever calls the daemon's control endpoint.
+  await bridge.setPaused(lease.snapshot().paused).catch(() => null);
 }
 
 chrome.runtime.onInstalled.addListener(() => boot('installed'));
