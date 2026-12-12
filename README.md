@@ -9,11 +9,6 @@ Not a headless browser, not a separate profile. No cookie export, no Playwright 
 no re-login. The agent works in the window you already have open, and Chrome shows its own
 "started debugging this browser" notice while that is true.
 
-```
-134 end-to-end gates, 79 unit tests, green on Chrome for Testing 151 and stable 159
-26 MCP tools          0 servers contacted          AGPL-3.0
-```
-
 ---
 
 ## Install
