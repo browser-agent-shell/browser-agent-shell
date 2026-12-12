@@ -1,6 +1,0 @@
-# The Sponsor button in the repository header, and what it offers.
-#
-# `github` only renders when the account has a GitHub Sponsors listing, which
-# vuvv-dev does. `ko_fi` takes the handle, not the URL.
-github: vuvv-dev
-ko_fi: vovanvu
