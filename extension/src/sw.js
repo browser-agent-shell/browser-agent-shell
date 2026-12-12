@@ -1,0 +1,1649 @@
+// chrome-agent-shell service worker — the hub.
+//
+// Everything the daemon and the e2e harness call goes through `__agentShell` at
+// the bottom of this file, so tests exercise the same path the product uses.
+//
+// Layer map:
+//   debugger.js  attach/send/reconcile      input.js   trusted input dispatch
+//   capture.js   screenshots                groups.js  tab groups
+//   walker.js    DOM walk (in page)         refs.js    ref store + stale handling
+//   lease.js     control lease + pause      grant.js   origin gates
+//   sensitive.js sensitive-field predicate  tabs.js    target + ownership
+//   overlay.js   overlay (content script)   panel.*    side panel
+
+import { capture } from './capture.js';
+import * as consoleCapture from './console.js';
+import * as dialog from './dialog.js';
+import { findElements, pageText as readPageText } from './find.js';
+import { hitTest, scrollApply, scrollSnapshot } from './walker.js';
+import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
+import * as dbg from './debugger.js';
+import * as grant from './grant.js';
+import * as groups from './groups.js';
+import * as input from './input.js';
+import * as lease from './lease.js';
+import { push, read as readLog, clear as clearLog } from './log.js';
+import * as refs from './refs.js';
+import { assertTypeable } from './sensitive.js';
+import * as tabs from './tabs.js';
+import * as bridge from './bridge-client.mjs';
+import * as commands from './commands.js';
+import * as notify from './notify.js';
+import * as policy from './policy.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Shorten a page-derived string for a tooltip; never used as an instruction. */
+const clip = (text, max) => {
+  const one = String(text ?? '').replace(/\s+/g, ' ').trim();
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+};
+
+// ── overlay plumbing ───────────────────────────────────────────────────────
+
+let cssCache = null;
+async function overlayCss() {
+  if (cssCache) return cssCache;
+  const res = await fetch(chrome.runtime.getURL('src/overlay.css'));
+  cssCache = await res.text();
+  return cssCache;
+}
+
+async function tell(tabId, message) {
+  // Always the top frame. With all_frames enabled, an untargeted sendMessage
+  // returns whichever frame answers first — measured as an overlay probe coming
+  // back from inside an iframe with coordinates offset by the frame's position.
+  // Every visual the agent draws lives in the top frame.
+  return chrome.tabs.sendMessage(tabId, { css: await overlayCss(), ...message }, { frameId: 0 });
+}
+
+/**
+ * Make sure the overlay content script answers, injecting it on demand (a tab
+ * that was already open when the extension loaded has no content script yet).
+ */
+async function ensureOverlay(tabId) {
+  try {
+    return await tell(tabId, { type: 'overlay-mount' });
+  } catch {
+    try {
+      await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['src/overlay.js'] });
+      return await tell(tabId, { type: 'overlay-mount' });
+    } catch (err) {
+      throw new ShellError(
+        'OVERLAY_UNAVAILABLE',
+        `Cannot draw the agent overlay on this page (${String(err?.message ?? err)}). ` +
+          'The agent does not act invisibly, so the action was refused.',
+        { tabId },
+      );
+    }
+  }
+}
+
+async function cursor(tabId, patch = {}) {
+  const res = await tell(tabId, { type: 'agent-cursor', ...patch });
+  return res;
+}
+
+async function overlayState(tabId, { state, label, active = true, visible }) {
+  try {
+    return await tell(tabId, { type: 'overlay-state', state, label, active, ...(visible === undefined ? {} : { visible }) });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Is this tab the one the agent is driving?
+ *
+ * The single question that decides whether the overlay may draw anything. A tab
+ * the person opened is never the agent's, so it must look untouched: no border, no
+ * badge, no cursor. Reported from use — a plain YouTube tab the user had navigated
+ * to was showing "Agent is controlling this tab" while the agent had no target at
+ * all.
+ */
+async function isAgentTab(tabId) {
+  if (!tabId) return false;
+  const target = await tabs.getTarget().catch(() => null);
+  if (!target || target.tabId !== tabId) return false;
+  // A paused agent still owns its tab — the badge says "Paused by you" there,
+  // which is information the person wants. Pausing is not stopping.
+  return true;
+}
+
+/** Hide the overlay everywhere except `keepTabId`. */
+async function hideOverlayExcept(keepTabId) {
+  const snapshot = await tabs.listTabs().catch(() => null);
+  const candidates = new Set();
+  for (const tab of snapshot?.tabs ?? []) {
+    if (tab.tabId !== keepTabId) candidates.add(tab.tabId);
+  }
+  const previous = await tabs.getTarget().catch(() => null);
+  if (previous?.tabId && previous.tabId !== keepTabId) candidates.add(previous.tabId);
+  for (const tabId of candidates) {
+    await overlayState(tabId, { state: 'disconnected', label: LABELS.DISCONNECTED, active: false, visible: false }).catch(() => {});
+  }
+  return [...candidates];
+}
+
+async function agentWindow(tabId) {
+  try {
+    return await tell(tabId, { type: 'agent-window' });
+  } catch {
+    return null;
+  }
+}
+
+/** Open/close a declared action session on the overlay's lease detector. */
+async function actionSession(tabId, op) {
+  try {
+    return await tell(tabId, { type: 'agent-action', op });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Move the cursor only to a point that actually holds something.
+ *
+ * The overlay previously accepted any coordinate it was given and drew the cursor
+ * there, so a cursor could sit on empty background while the agent believed it had
+ * aimed at an element. This asks the page what is at the point first.
+ */
+async function moveCursorChecked(tabId, { x, y, mode, action, allowEmpty = false }) {
+  const probe = await refs.inject(tabId, hitTest, [{ x, y }]).catch(() => null);
+  if (!probe?.hit && !allowEmpty) {
+    return { cursorMoved: false, reason: probe?.reason ?? 'unverified', x, y };
+  }
+  const moved = await showAt(tabId, { x, y, mode, action });
+  return { cursorMoved: true, at: moved?.position ?? { x, y }, hit: probe ?? null };
+}
+
+/** Overlay position for a coordinate, with the mode the action calls for. */
+async function showAt(
+  tabId,
+  { x, y, mode, state = 'running', label = LABELS.RUNNING, pressed = false, holding = false, action },
+) {
+  return cursor(tabId, {
+    x,
+    y,
+    mode,
+    state,
+    label,
+    pressed,
+    holding,
+    ...(action === undefined ? {} : { action }),
+  });
+}
+
+// ── preparation + audit ─────────────────────────────────────────────────────
+
+function outcomeOf(err) {
+  const code = err?.code;
+  if (code === 'LEASE_LOST') return 'aborted';
+  if (['PAUSED', 'SENSITIVE_FIELD', 'ORIGIN_NOT_GRANTED', 'NEEDS_CONFIRM', 'TAB_NOT_OWNED', 'STALE_REF', 'BAD_ARGS', 'OVERLAY_UNAVAILABLE'].includes(code)) {
+    return 'refused';
+  }
+  if (err?.name === 'ShellError') return 'refused';
+  return 'error';
+}
+
+function hashArgs(args) {
+  const text = JSON.stringify(args ?? {});
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return `h${(h >>> 0).toString(36)}`;
+}
+
+/** Wrap an action: refuse when paused, attach, check grant, log the outcome. */
+async function action(tool, { tabId, args = {}, needsGrant = true, needsAttach = true } = {}) {
+  const started = Date.now();
+  try {
+    if (lease.isPaused()) {
+      throw new ShellError(ERR.PAUSED, 'Paused. The agent does not act while paused.');
+    }
+    const id = tool === 'tabs_list' ? tabId : await tabs.resolveTargetTab(tabId);
+    if (needsGrant && tool !== 'tabs_list' && tool !== 'tabs_select') {
+      const tab = id ? await chrome.tabs.get(id).catch(() => null) : null;
+      await grant.requireGrant(grant.originOf(tab?.url));
+    }
+    if (needsAttach && id) {
+      await dbg.ensureAttached(id);
+      // Page.enable has to happen before a dialog can open, otherwise the event is
+      // never delivered and the page is blocked with no explanation.
+      await dialog.install(id).catch(() => {});
+      // Keep the page's input path alive while the tab is in the background.
+      // Without this, document.hasFocus() is false on a background tab and many
+      // sites drop key events — page_type reports success and the page stays empty.
+      // It emulates focus for input handling; it does not bring the tab forward
+      // or change which tab the person is looking at.
+      await dbg
+        .sendCommand(id, 'Emulation.setFocusEmulationEnabled', { enabled: true })
+        .catch(() => {});
+      const snap = refs.lastSnapshotFor(id);
+      await consoleCapture.install(id, snap?.documentId ?? null).catch(() => {});
+    }
+    // Refuse before dispatching into a blocked pipeline.
+    if (needsAttach && id) dialog.assertNoDialog(id);
+    return { id };
+  } catch (err) {
+    // Logging happens in the outer tool wrapper, so an action that fails later —
+    // a stale ref, a lost lease, a refused field — is recorded too, once.
+    throw err;
+  }
+}
+
+async function logOk(tool, args, started, extra = {}) {
+  await push({ step: 'action', tool, outcome: 'ok', argsHash: hashArgs(args), ms: Date.now() - started, ...extra });
+}
+
+/** Acquire the lease for an action, doing nothing if the user just acted. */
+async function holdLease(reason) {
+  const got = await lease.acquire({ reason });
+  if (!got.ok) {
+    throw new ShellError(ERR.LEASE_LOST, 'You are using the tab; the agent will wait.', { state: got.state });
+  }
+  return got;
+}
+
+// ── confirm queue (submit actions) ──────────────────────────────────────────
+
+const pendingConfirms = new Map();
+
+async function requestConfirm({ tabId, kind, summary, timeoutMs = 30000 }) {
+  // Ask once per kind per tab when the session policy allows it. The first submit
+  // still asks: that is the moment the person can see what "submit" means here.
+  if (!(await policy.needsConfirm(tabId, kind))) {
+    await push({ step: 'confirm-skipped', kind, tabId, reason: 'approved-this-session' });
+    return { allowed: true, reason: 'session-approved', id: null };
+  }
+  const id = `c${Date.now().toString(36)}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingConfirms.delete(id);
+      resolve({ allowed: false, reason: 'timeout', id });
+    }, timeoutMs);
+    pendingConfirms.set(id, {
+      id,
+      tabId,
+      kind,
+      summary,
+      at: Date.now(),
+      answer(allow) {
+        clearTimeout(timer);
+        pendingConfirms.delete(id);
+        if (allow) policy.rememberApproval(tabId, kind);
+        resolve({ allowed: allow, reason: allow ? 'approved' : 'declined', id });
+      },
+    });
+    push({ step: 'confirm-requested', id, kind, summary, tabId });
+    overlayState(tabId, { state: 'confirm', label: LABELS.CONFIRM }).catch(() => {});
+    chrome.runtime.sendMessage({ type: 'confirm-pending', id, summary }).catch(() => {});
+    // If the panel is not open, this is the only way the person can learn that
+    // something is waiting. Rate-limited; see notify.js.
+    if (!panelIsOpen()) {
+      notify.notifyConfirm({ id, message: summary }).catch(() => {});
+    }
+  });
+}
+
+export function answerConfirm(id, allow) {
+  const entry = pendingConfirms.get(id);
+  // An expired call stays expired: if the caller was already told it failed, a
+  // late click must not make it run.
+  if (!entry) return { ok: false, reason: 'expired' };
+  entry.answer(Boolean(allow));
+  chrome.runtime.sendMessage({ type: 'confirm-resolved', id, allow }).catch(() => {});
+  return { ok: true };
+}
+
+export function pendingConfirmList() {
+  return [...pendingConfirms.values()].map(({ id, kind, summary, at, tabId }) => ({ id, kind, summary, at, tabId }));
+}
+
+// ── tool implementations ────────────────────────────────────────────────────
+
+async function tabsList() {
+  const started = Date.now();
+  const list = await tabs.listTabs();
+  await logOk('tabs_list', {}, started);
+  return { tabs: list };
+}
+
+async function tabsSelect(tabId) {
+  const started = Date.now();
+  const target = await tabs.setTarget(tabId);
+  // Selecting a target starts managing it: attach now, so dialog detection and
+  // console capture are live before the first action rather than after it.
+  // Console lines logged before Runtime.enable are unrecoverable, so this has to
+  // happen at selection time, not lazily on the first tool that needs a command.
+  await dbg.ensureAttached(tabId).catch(() => {});
+  await dialog.install(tabId).catch(() => {});
+  await consoleCapture.install(tabId, null).catch(() => {});
+  await logOk('tabs_select', { tabId }, started);
+  return target;
+}
+
+async function tabsCreate({ url, group = true, active = false } = {}) {
+  const started = Date.now();
+  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
+  const created = await tabs.createTab({ url, group, active });
+  await logOk('tabs_create', { url }, started);
+  return created;
+}
+
+/**
+ * Close a tab.
+ *
+ * Takes an object, like every other entry point: the bridge always calls
+ * `api[fnName](args)`, so a scalar parameter receives `{ tabId }` and every lookup
+ * built from it becomes "[object Object]". That is not a subtle failure — it made
+ * `tabs_close` refuse every tab as "not opened by the agent", for its whole life,
+ * while looking like a ownership rule doing its job.
+ */
+async function tabsClose({ tabId } = {}) {
+  const started = Date.now();
+  if (!Number.isFinite(tabId)) {
+    throw new ShellError(ERR.BAD_ARGS, 'tabs_close needs a numeric tabId.');
+  }
+  const closed = await tabs.closeTab(tabId);
+  await logOk('tabs_close', { tabId }, started);
+  return closed;
+}
+
+async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_snapshot', { tabId, args: { budgetMs, maxDepth, maxNodes }, needsAttach: false });
+  const snap = await refs.snapshot(id, { budgetMs, maxDepth, maxNodes });
+  await logOk('page_snapshot', { tabId: id }, started, { elements: snap.outline.length });
+  return snap;
+}
+
+async function pageScreenshot({ tabId, ref, scale = 1 } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_screenshot', { tabId });
+  let clip;
+  if (ref) {
+    const resolved = await refs.resolve(id, ref);
+    clip = { x: resolved.box.x, y: resolved.box.y, width: resolved.box.w, height: resolved.box.h };
+  }
+  const shot = await capture(id, { clip, scale });
+  await logOk('page_screenshot', { tabId: id, ref }, started);
+  return shot;
+}
+
+function isSubmitTarget(resolved) {
+  if (!resolved) return false;
+  const form = resolved.form ?? {};
+  const tag = resolved.tag;
+  if (tag === 'button' && resolved.role === 'button') {
+    return /submit|send|pay|buy|delete|confirm/i.test(resolved.name ?? '');
+  }
+  return form.type === 'submit' || form.type === 'image';
+}
+
+async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, modifiers = [], confirm } = {}) {
+  const started = Date.now();
+  const hasRef = typeof ref === 'string' && ref.length > 0;
+  const hasPoint = Number.isFinite(x) && Number.isFinite(y);
+  if (hasRef === hasPoint) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_click takes either a ref or {x, y} — exactly one.');
+  }
+  const { id } = await action('page_click', { tabId, args: { ref, x, y } });
+  await holdLease('page_click');
+
+  let point = { x, y };
+  let resolved = null;
+  if (hasRef) {
+    resolved = await refs.resolve(id, ref);
+    point = resolved.center;
+    // `resolve` scrolls the element into view; if it still is not there, refuse
+    // rather than dispatch a click into empty space and report success.
+    if (resolved.inViewport === false) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `Ref ${ref} is still outside the viewport after scrolling; nothing was clicked.`,
+        { tabId: id, ref },
+      );
+    }
+  }
+
+  // Submit-shaped clicks always need an explicit confirmation, even on a
+  // granted origin (phase 07 T07.3).
+  if (confirm !== false && isSubmitTarget(resolved)) {
+    const answer = await requestConfirm({
+      tabId: id,
+      kind: 'submit-click',
+      summary: `Click "${resolved.name || resolved.tag}" — this looks like it submits something.`,
+    });
+    if (!answer.allowed) {
+      await push({ step: 'action', tool: 'page_click', outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
+      throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was clicked.`);
+    }
+  }
+
+  // Cursor glides to the target, then holds 120 ms so the user sees where the
+  // click is going before it happens (phase 03 T03.5).
+  const actionLabel = `${button === 'left' ? 'Click' : `${button[0].toUpperCase()}${button.slice(1)} click`}` +
+    `${clickCount > 1 ? ` ×${clickCount}` : ''}${resolved?.name ? ` "${clip(resolved.name, 28)}"` : ''}`;
+  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', pressed: false, action: actionLabel });
+  await sleep(120);
+  // Announce the press before dispatching, and mark the button as held: the
+  // overlay then recognises the pointerdown/up that follow as the agent's own even
+  // if IPC pushes them past the 80 ms dispatch window. Without `holding`, a click
+  // whose events arrive late was classified as the person taking over, and the
+  // *next* click was refused with LEASE_LOST. Measured as a flaky first-click on
+  // Chrome 159 when the gate ran under load.
+  await showAt(id, { x: point.x, y: point.y, mode: 'immediate', pressed: true, holding: true });
+  await agentWindow(id);
+
+  // Guard against a viewport that changes between resolving the ref and
+  // dispatching the click. Measured on a real page: the side panel opened, the
+  // window narrowed by ~250 px, and the click went to the old coordinate — landing
+  // on empty space while the tool reported success. A resize re-resolves and
+  // retries once; if it moved again, the click is refused rather than guessed.
+  const geometry = () => refs.inject(id, () => ({ w: window.innerWidth, h: window.innerHeight }), []).catch(() => null);
+
+  const clickOnce = () => withAction(id, () => input.click(id, { x: point.x, y: point.y, button, clickCount, modifiers }));
+
+  let result;
+  try {
+    const before = await geometry();
+    result = await clickOnce();
+    const after = await geometry();
+    if (before && after && (before.w !== after.w || before.h !== after.h) && hasRef) {
+      // The page shifted under us; the click may have missed. Re-resolve and retry.
+      const fresh = await refs.resolve(id, ref);
+      point = fresh.center;
+      await showAt(id, { x: point.x, y: point.y, mode: 'immediate', pressed: true, holding: true });
+      result = await clickOnce();
+      await push({ step: 'click-retried', tabId: id, reason: 'viewport-resized', from: before, to: after });
+      result.retriedAfterResize = true;
+    }
+  } finally {
+    await cursor(id, { pressed: false, holding: false }).catch(() => {});
+  }
+  await logOk('page_click', { tabId: id, ref }, started, { x: point.x, y: point.y });
+  return { ...result, ref: ref ?? null, target: resolved ? { tag: resolved.tag, name: resolved.name } : null };
+}
+
+async function pageType({ tabId, ref, text, submit = false, perKey = false } = {}) {
+  const started = Date.now();
+  if (!ref) throw new ShellError(ERR.BAD_ARGS, 'page_type needs a ref');
+  if (typeof text !== 'string') throw new ShellError(ERR.BAD_ARGS, 'page_type needs text');
+  const { id } = await action('page_type', { tabId, args: { ref, length: text.length } });
+  await holdLease('page_type');
+
+  const resolved = await refs.resolve(id, ref);
+  const verdict = assertTypeable(resolved.form ?? {});
+  if (!verdict.ok) {
+    await push({
+      step: 'action',
+      tool: 'page_type',
+      outcome: 'refused',
+      code: ERR.SENSITIVE,
+      message: verdict.message,
+      reasons: verdict.reasons,
+    });
+    throw new ShellError(ERR.SENSITIVE, verdict.message, { reasons: verdict.reasons, ref });
+  }
+
+  if (submit) {
+    const answer = await requestConfirm({
+      tabId: id,
+      kind: 'type-submit',
+      summary: `Type ${text.length} characters and submit.`,
+    });
+    if (!answer.allowed) {
+      await push({ step: 'action', tool: 'page_type', outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
+      throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was typed.`);
+    }
+  }
+
+  await showAt(id, {
+    x: resolved.center.x,
+    y: resolved.center.y,
+    mode: 'glide',
+    state: 'running',
+    action: `Type ${text.length} char${text.length === 1 ? '' : 's'}${submit ? ' and submit' : ''}`,
+  });
+  await sleep(120);
+  await agentWindow(id);
+  await showAt(id, { x: resolved.center.x, y: resolved.center.y, mode: 'immediate', pressed: true, holding: true });
+  let result;
+  try {
+    result = await withAction(id, async () => {
+      await input.click(id, { x: resolved.center.x, y: resolved.center.y });
+      return input.type(id, text, { perKey });
+    });
+  } finally {
+    await cursor(id, { pressed: false, holding: false }).catch(() => {});
+  }
+  await cursor(id, { pressed: false });
+  if (submit) await input.key(id, { key: 'Enter' });
+  await logOk('page_type', { tabId: id, ref, length: text.length }, started, { submit });
+  return { ...result, submitted: Boolean(submit), target: { tag: resolved.tag, name: resolved.name } };
+}
+
+async function pageKey({ tabId, key, code, modifiers = [] } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_key', { tabId, args: { key, modifiers } });
+  await holdLease('page_key');
+  await agentWindow(id);
+  const keyLabel = `Press ${modifiers.length ? `${modifiers.join('+')}+` : ''}${key}`;
+  const target = await tabs.getTarget().catch(() => null);
+  if (target?.tabId) {
+    await tell(id, { type: 'agent-cursor', action: keyLabel }).catch(() => {});
+  }
+  const result = await withAction(id, () => input.key(id, { key, code, modifiers }));
+  await logOk('page_key', { tabId: id, key }, started);
+  return result;
+}
+
+async function pageDrag({ tabId, points, stepDelayMs = 9 } = {}) {
+  const started = Date.now();
+  if (!Array.isArray(points) || !points.length) throw new ShellError(ERR.BAD_ARGS, 'page_drag needs points');
+  const { id } = await action('page_drag', { tabId, args: { points: points.length } });
+  await holdLease('page_drag');
+
+  const result = await withAction(id, () =>
+    input.drag(id, points, {
+      stepDelayMs,
+      onPoint: async (p) => {
+        await showAt(id, {
+          x: p.x,
+          y: p.y,
+          mode: 'immediate',
+          state: 'running',
+          pressed: true,
+          holding: true,
+          action: 'Drag',
+        });
+      },
+    }),
+  );
+
+  if (result.aborted) {
+    await cursor(id, { pressed: false, holding: false }).catch(() => {});
+    await overlayState(id, { state: 'paused', label: LABELS.PAUSED_BY_USER });
+    await push({ step: 'action', tool: 'page_drag', outcome: 'aborted', code: ERR.LEASE_LOST, at: result.at });
+  } else {
+    await cursor(id, { pressed: false, holding: false });
+    await logOk('page_drag', { tabId: id, points: points.length }, started);
+  }
+  return result;
+}
+
+async function pageScroll({ tabId, x, y, deltaX = 0, deltaY = 600, ref } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_scroll', { tabId, args: { x, y, deltaY, ref } });
+  await holdLease('page_scroll');
+  let point = { x, y };
+  if (ref) {
+    const resolved = await refs.resolve(id, ref);
+    point = resolved.center;
+  }
+  if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_scroll needs x and y (or a ref)');
+  }
+  // The tooltip is honest about direction, and the result is honest about whether
+  // anything moved. An icon claiming "Scroll down" over a page that did not scroll
+  // is the same bug one layer up.
+  const scrollLabel =
+    `Scroll ${deltaY < 0 ? 'up' : deltaY > 0 ? 'down' : ''}` +
+    `${deltaX ? `${deltaY ? ' ' : ''}${deltaX < 0 ? 'left' : 'right'}` : ''} ${Math.abs(deltaY || deltaX)}px`.replace(/\s+/g, ' ');
+  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', action: scrollLabel });
+  await agentWindow(id);
+
+  // Dispatch the wheel through CDP first (it is what a real wheel does and it makes
+  // the page's own handlers run), then verify with a page-side scroll that can
+  // reach nested scrollers and measure the result.
+  const result = await withAction(id, async () => {
+    // Capture before dispatching the wheel, then compare after it. Two injections,
+    // because one cannot tell the wheel's effect from the fallback's.
+    const before = await refs.inject(id, scrollSnapshot, []).catch(() => null);
+    await input.scroll(id, { x: point.x, y: point.y, deltaX, deltaY }).catch(() => null);
+    const verdict = await refs.inject(id, scrollApply, [{ before, x: point.x, y: point.y, deltaX, deltaY }]);
+    return verdict ?? { scrolled: false, reason: 'verification-unavailable' };
+  });
+
+  if (!result.scrolled) {
+    // Not an error the agent should retry blindly: it is information.
+    await cursor(id, { action: 'No movement' }).catch(() => {});
+    await logOk('page_scroll', { tabId: id, deltaY }, started, { scrolled: false });
+    return { ok: true, ...result, tabId: id };
+  }
+  await logOk('page_scroll', { tabId: id, deltaY }, started, { scrolled: true, where: result.where });
+  return { ok: true, tabId: id, ...result };
+}
+
+async function pageNavigate({ tabId, url, back = false, forward = false, reload = false } = {}) {
+  const started = Date.now();
+  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
+  const id = await tabs.resolveTargetTab(tabId);
+  const tab = await chrome.tabs.get(id).catch(() => null);
+  if (!tab) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.');
+  if (url) {
+    await grant.requireGrant(grant.originOf(url));
+    if (/^(chrome|edge|about|devtools|chrome-extension):/i.test(url) || /chrome\.google\.com\/webstore/.test(url)) {
+      throw new ShellError(ERR.BAD_ARGS, 'Refusing to navigate to a privileged page.');
+    }
+  }
+  if (back) await chrome.tabs.goBack(id);
+  else if (forward) await chrome.tabs.goForward(id);
+  else if (reload) await chrome.tabs.reload(id);
+  else await chrome.tabs.update(id, { url });
+  await refs.invalidate(id);
+  await logOk('page_navigate', { tabId: id, url }, started);
+  return { ok: true, tabId: id, url: url ?? tab.url };
+}
+
+/** Find elements by name or role, without a full snapshot. */
+async function pageFind({ tabId, query, role, limit = 20, includeHidden = false } = {}) {
+  const started = Date.now();
+  if (!query && !role) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_find needs a query or a role');
+  }
+  const { id } = await action('page_find', { tabId, args: { query, role } });
+  const doc = await refs.currentDocumentId(id);
+  const result = await refs.inject(id, findElements, [
+    { query, role, limit, includeHidden, documentId: doc },
+  ]);
+  if (result?.error) {
+    throw new ShellError(ERR.STALE_REF, `find failed: ${result.error}`, { tabId: id, reason: result.error });
+  }
+  // Register the document so a ref from `find` resolves with `page_click` even
+  // when no snapshot was taken first.
+  refs.noteSnapshot(id, { documentId: doc });
+  await logOk('page_find', { tabId: id, query, role }, started, {
+    matchedBy: result.matchedBy,
+    total: result.total,
+  });
+  return { tabId: id, documentId: doc, ...result };
+}
+
+/** Readable page text; never reads field values. */
+async function pageGetText({ tabId, maxChars = 20000 } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_get_text', { tabId, args: { maxChars } });
+  const result = await refs.inject(id, readPageText, [{ maxChars }]);
+  await logOk('page_get_text', { tabId: id }, started, {
+    chars: result.text.length,
+    truncated: result.truncated,
+  });
+  return { tabId: id, ...result };
+}
+
+async function pageConsole({ tabId, limit = 50, level } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_console', { tabId, args: { limit, level } });
+  const result = consoleCapture.read(id, { limit, level });
+  await logOk('page_console', { tabId: id }, started, { total: result.total });
+  return { tabId: id, ...result };
+}
+
+async function pageFrames({ tabId } = {}) {
+  const id = await tabs.resolveTargetTab(tabId);
+  const frames = await chrome.webNavigation.getAllFrames({ tabId: id }).catch(() => []);
+  const grants = await grant.listGrants();
+  const topOrigin = (frames ?? []).find((f) => f.frameId === 0)?.url;
+  const top = grant.originOf(topOrigin);
+  return {
+    frames: await Promise.all(
+      (frames ?? []).map(async (f) => {
+        const origin = grant.originOf(f.url);
+        return {
+          frameId: f.frameId,
+          parentFrameId: f.parentFrameId,
+          url: f.url,
+          origin,
+          // A real answer, not a placeholder: an iframe does not inherit the
+          // parent frame's grant (docs/security-model.md), so this is the flag the
+          // agent has to check before acting inside one.
+          granted: origin ? Boolean(grants[origin]) : false,
+          sameOriginAsTop: origin !== null && origin === top,
+        };
+      }),
+    ),
+  };
+}
+
+async function groupUpdate({ tabId, title, color, collapsed } = {}) {
+  const started = Date.now();
+  const id = await tabs.resolveTargetTab(tabId);
+  const tab = await chrome.tabs.get(id);
+  const grouped = tab.groupId >= 0
+    ? { groupId: tab.groupId }
+    : await groups.groupForDomain(id, { title, color });
+  if (title || color || collapsed !== undefined) {
+    await chrome.tabGroups.update(grouped.groupId, {
+      ...(title ? { title } : {}),
+      ...(color ? { color } : {}),
+      ...(collapsed !== undefined ? { collapsed } : {}),
+    });
+  }
+  await logOk('group_update', { tabId: id, title, color }, started);
+  return { tabId: id, ...grouped };
+}
+
+/**
+ * Read dialog state, or arm the intent for the next one.
+ *
+ * Why "arm" rather than "answer": Chrome gives the extension ~13 ms between
+ * `Page.javascriptDialogOpening` and its own dismissal, so there is no time to
+ * ask the user after the fact. The user is asked *before*, at arming time, which
+ * is also the more honest order — they approve an intention, not a fait accompli.
+ */
+async function pageDialog({ tabId, action = 'status', accept, promptText } = {}) {
+  const started = Date.now();
+  if (!['status', 'arm', 'disarm'].includes(action)) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `page_dialog action must be status, arm or disarm (got ${action}). ` +
+        'Answering happens by arming before the action that opens the dialog.',
+    );
+  }
+  const id = await tabs.resolveTargetTab(tabId);
+
+  if (action === 'status') {
+    const state = dialog.pending(id);
+    await logOk('page_dialog', { tabId: id, action }, started);
+    return { tabId: id, ...state };
+  }
+
+  if (action === 'disarm') {
+    const result = await dialog.arm(id, null);
+    await logOk('page_dialog', { tabId: id, action }, started);
+    return { tabId: id, ...result };
+  }
+
+  if (typeof accept !== 'boolean') {
+    throw new ShellError(ERR.BAD_ARGS, 'page_dialog arm needs accept: true or false');
+  }
+
+  // Accepting a page's confirmation is submit-shaped: it is how a page deletes,
+  // sends, or leaves with unsaved work.
+  if (accept) {
+    const answer = await requestConfirm({
+      tabId: id,
+      kind: 'dialog-arm-accept',
+      summary: 'Accept the next confirmation dialog this page shows',
+    });
+    if (!answer.allowed) {
+      await push({
+        step: 'action',
+        tool: 'page_dialog',
+        outcome: 'refused',
+        code: ERR.NEEDS_CONFIRM,
+        message: answer.reason,
+      });
+      throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was armed.`);
+    }
+  }
+
+  const result = await dialog.arm(id, { accept, promptText });
+  await logOk('page_dialog', { tabId: id, action }, started);
+  return { tabId: id, ...result };
+}
+
+// ── plan, window, zoom ──────────────────────────────────────────────────────
+
+/**
+ * Show the agent's plan in the panel.
+ *
+ * Display only: it changes nothing about what the agent is allowed to do. That is
+ * the whole point — the person should be able to see intent before the actions,
+ * and the log afterwards.
+ */
+async function updatePlan({ steps } = {}) {
+  if (!Array.isArray(steps)) throw new ShellError(ERR.BAD_ARGS, 'update_plan needs steps');
+  const clean = steps.slice(0, 50).map((step, index) => ({
+    index,
+    title: clip(step?.title ?? '', 120),
+    status: ['pending', 'active', 'done', 'skipped'].includes(step?.status) ? step.status : 'pending',
+  }));
+  const got = await chrome.storage.session.get(STORAGE.SESSION);
+  await chrome.storage.session.set({
+    [STORAGE.SESSION]: { ...(got[STORAGE.SESSION] ?? {}), plan: { steps: clean, at: Date.now() } },
+  });
+  await push({ step: 'plan', steps: clean.length });
+  return { ok: true, steps: clean };
+}
+
+/** Resize the window that holds the target tab — size only, position untouched. */
+async function resizeWindow({ tabId, width, height } = {}) {
+  if (!Number.isFinite(width) || !Number.isFinite(height)) {
+    throw new ShellError(ERR.BAD_ARGS, 'resize_window needs numeric width and height');
+  }
+  const w = Math.max(320, Math.min(4000, Math.round(width)));
+  const h = Math.max(240, Math.min(4000, Math.round(height)));
+  const id = await tabs.resolveTargetTab(tabId);
+  const tab = await chrome.tabs.get(id);
+  const before = await chrome.windows.get(tab.windowId);
+  await chrome.windows.update(tab.windowId, { width: w, height: h });
+  const after = await chrome.windows.get(tab.windowId);
+  await push({ step: 'resize-window', tabId: id, width: w, height: h });
+  return {
+    tabId: id,
+    width: after.width,
+    height: after.height,
+    // The position must not move: moving a person's window is not part of resizing.
+    positionUnchanged: before.left === after.left && before.top === after.top,
+  };
+}
+
+async function zoomPage({ tabId, level } = {}) {
+  if (!Number.isFinite(level)) throw new ShellError(ERR.BAD_ARGS, 'zoom needs a numeric level');
+  const clamped = Math.max(0.25, Math.min(5, level));
+  const id = await tabs.resolveTargetTab(tabId);
+  await chrome.tabs.setZoom(id, clamped);
+  const applied = await chrome.tabs.getZoom(id);
+  await push({ step: 'zoom', tabId: id, level: applied });
+  return { tabId: id, level: applied, requested: level, clamped: applied !== level };
+}
+
+// ── raw pointer + batch ─────────────────────────────────────────────────────
+
+/**
+ * A press that has not been released yet, per tab.
+ *
+ * A held button is the one piece of state an agent can leave behind that breaks
+ * the page for the person: every later click becomes a drag. So it is tracked, and
+ * any tool that is not a release auto-releases it and says so in the log.
+ */
+const heldPress = new Map();
+
+async function releaseOrphan(tabId, reason) {
+  const held = heldPress.get(tabId);
+  if (!held) return false;
+  heldPress.delete(tabId);
+  await input.mouseUp(tabId, { x: held.x, y: held.y, button: held.button }).catch(() => {});
+  await cursor(tabId, { pressed: false, holding: false }).catch(() => {});
+  await push({ step: 'orphan-press', tabId, reason, at: { x: held.x, y: held.y } });
+  return true;
+}
+
+async function resolvePoint(id, { ref, x, y }) {
+  const hasRef = typeof ref === 'string' && ref.length > 0;
+  const hasPoint = Number.isFinite(x) && Number.isFinite(y);
+  if (hasRef === hasPoint) {
+    throw new ShellError(ERR.BAD_ARGS, 'pass exactly one of ref or {x, y}');
+  }
+  if (!hasRef) return { point: { x, y }, resolved: null };
+  const resolved = await refs.resolve(id, ref);
+  if (resolved.inViewport === false) {
+    throw new ShellError(ERR.BAD_ARGS, `Ref ${ref} is outside the viewport; nothing was dispatched.`);
+  }
+  return { point: resolved.center, resolved };
+}
+
+async function pageMouseDown({ tabId, ref, x, y, button = 'left', modifiers = [] } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_mouse_down', { tabId, args: { ref, x, y, button } });
+  await holdLease('page_mouse_down');
+  await releaseOrphan(id, 'superseded');
+  const { point } = await resolvePoint(id, { ref, x, y });
+  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', action: 'Press' });
+  await agentWindow(id);
+  const result = await withAction(id, () => input.mouseDown(id, { x: point.x, y: point.y, button, modifiers }));
+  heldPress.set(id, { x: point.x, y: point.y, button, at: Date.now() });
+  await cursor(id, { pressed: true, holding: true });
+  await logOk('page_mouse_down', { tabId: id }, started);
+  return { ...result, held: true };
+}
+
+async function pageMouseUp({ tabId, ref, x, y, button = 'left', modifiers = [] } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_mouse_up', { tabId, args: { ref, x, y, button } });
+  const held = heldPress.get(id);
+  const { point } = await resolvePoint(id, {
+    ref,
+    x: x ?? held?.x,
+    y: y ?? held?.y,
+  });
+  await agentWindow(id);
+  const result = await withAction(id, () => input.mouseUp(id, { x: point.x, y: point.y, button, modifiers }));
+  heldPress.delete(id);
+  await cursor(id, { pressed: false, holding: false });
+  await logOk('page_mouse_up', { tabId: id }, started);
+  return { ...result, held: false };
+}
+
+async function pageMouseMove({ tabId, ref, x, y, steps = 12, durationMs = 140, modifiers = [] } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_mouse_move', { tabId, args: { ref, x, y, steps } });
+  const { point } = await resolvePoint(id, { ref, x, y });
+  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', action: 'Move' });
+  await agentWindow(id);
+  const result = await withAction(id, () =>
+    input.mouseMove(id, { x: point.x, y: point.y, steps, durationMs, modifiers }),
+  );
+  await logOk('page_mouse_move', { tabId: id }, started);
+  return result;
+}
+
+async function pageHoldKey({ tabId, key, ref, x, y, durationMs = 300, modifiers = [] } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_hold_key', { tabId, args: { key, durationMs } });
+  await holdLease('page_hold_key');
+  if (ref || (Number.isFinite(x) && Number.isFinite(y))) {
+    const { point } = await resolvePoint(id, { ref, x, y });
+    await showAt(id, { x: point.x, y: point.y, mode: 'glide', action: `Hold ${key}` });
+  }
+  await agentWindow(id);
+  const result = await withAction(id, () => input.holdKey(id, { key, durationMs, modifiers }));
+  await logOk('page_hold_key', { tabId: id, key }, started);
+  return result;
+}
+
+/** Where the agent cursor is right now — so it does not have to guess. */
+async function pageCursorPosition({ tabId } = {}) {
+  const id = await tabs.resolveTargetTab(tabId);
+  const probe = await tell(id, { type: 'agent-probe' }).catch(() => null);
+  if (!probe) {
+    throw new ShellError('OVERLAY_UNAVAILABLE', 'The overlay is not running on this page, so there is no cursor position.');
+  }
+  // `target` is where the cursor was told to go; `position` is where it actually
+  // is right now (mid-glide they differ). Both are reported, and so is what the
+  // page says is under the point — the thing the previous version could not answer.
+  const under = await refs
+    .inject(id, hitTest, [{ x: probe.position.x, y: probe.position.y }])
+    .catch(() => null);
+  return {
+    tabId: id,
+    x: probe.position.x,
+    y: probe.position.y,
+    target: probe.target,
+    mode: probe.mode,
+    under: under?.hit ? under : { hit: false, reason: under?.reason ?? 'unverified' },
+  };
+}
+
+const BATCH_TOOLS = new Set([
+  'page_click',
+  'page_type',
+  'page_key',
+  'page_drag',
+  'page_scroll',
+  'page_mouse_down',
+  'page_mouse_up',
+  'page_mouse_move',
+  'page_hold_key',
+]);
+
+/**
+ * Several actions in one call.
+ *
+ * Rules that exist because the alternative is dangerous rather than merely slow:
+ *   * only action tools — a snapshot inside a batch would return a payload nobody
+ *     parses while the actions keep running;
+ *   * the lease is checked between steps, so a person touching the page stops the
+ *     batch at the next boundary;
+ *   * a submit-shaped step asks for confirmation ONCE, up front, naming the step;
+ *   * hard caps on count and time, and the batch reports where it stopped.
+ */
+async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 } = {}) {
+  const started = Date.now();
+  if (!Array.isArray(actions) || actions.length === 0) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_batch needs at least one action');
+  }
+  if (actions.length > 50) {
+    throw new ShellError(ERR.BAD_ARGS, `page_batch accepts at most 50 actions (got ${actions.length})`);
+  }
+  const declared = actions.map((a, index) => {
+    if (!a || typeof a !== 'object') throw new ShellError(ERR.BAD_ARGS, `action ${index} is not an object`);
+    if (!BATCH_TOOLS.has(a.tool)) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `action ${index} uses "${a.tool}", which is not an action tool. Batch runs actions only.`,
+      );
+    }
+    return { index, tool: a.tool, args: a.args ?? {} };
+  });
+
+  const id = await tabs.resolveTargetTab(tabId);
+  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
+
+  // Submit-shaped steps are surfaced before anything runs, which means resolving
+  // the clicked ref to its name here rather than guessing from the arguments: a
+  // batch step carries a ref, not a label, so reading `args.name` found nothing
+  // and the confirmation leaked into the middle of the batch instead of coming
+  // first.
+  const SUBMIT_RE = /submit|send|pay|buy|delete|confirm|erase|remove|publish/i;
+  const submitSteps = [];
+  for (const step of declared) {
+    if (step.tool === 'page_type' && step.args.submit === true) {
+      submitSteps.push(step);
+      continue;
+    }
+    if (step.tool !== 'page_click' || !step.args.ref) continue;
+    try {
+      const resolved = await refs.resolve(id, step.args.ref);
+      if (resolved && (SUBMIT_RE.test(resolved.name ?? '') || resolved.form?.type === 'submit')) {
+        submitSteps.push({ ...step, label: resolved.name });
+      }
+    } catch {
+      // A ref that does not resolve will fail at its own step; do not mask that
+      // by failing the whole batch here.
+    }
+  }
+  if (submitSteps.length) {
+    const answer = await requestConfirm({
+      tabId: id,
+      kind: 'batch-submit',
+      summary: `This batch includes ${submitSteps.length} submit-shaped step(s) (index ${submitSteps
+        .map((s) => s.index)
+        .join(', ')}).`,
+    });
+    if (!answer.allowed) {
+      throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); the batch did not run.`);
+    }
+  }
+
+  const toolFns = {
+    page_click: pageClick,
+    page_type: pageType,
+    page_key: pageKey,
+    page_drag: pageDrag,
+    page_scroll: pageScroll,
+    page_mouse_down: pageMouseDown,
+    page_mouse_up: pageMouseUp,
+    page_mouse_move: pageMouseMove,
+    page_hold_key: pageHoldKey,
+  };
+
+  const results = [];
+  let aborted = false;
+  let abortedAt = null;
+  const deadline = started + Math.min(30_000, 3000 + actions.length * 2500);
+
+  for (const step of declared) {
+    const got = await lease.acquire({ reason: 'page_batch' });
+    if (!got.ok) {
+      aborted = true;
+      abortedAt = step.index;
+      results.push({ index: step.index, ok: false, code: 'LEASE_LOST' });
+      break;
+    }
+    if (Date.now() > deadline) {
+      aborted = true;
+      abortedAt = step.index;
+      results.push({ index: step.index, ok: false, code: 'BATCH_TIMEOUT' });
+      break;
+    }
+    await tell(id, {
+      type: 'agent-cursor',
+      action: `Batch ${step.index + 1}/${declared.length}`,
+    }).catch(() => {});
+    try {
+      await toolFns[step.tool]({ tabId: id, ...step.args });
+      results.push({ index: step.index, ok: true });
+    } catch (err) {
+      results.push({ index: step.index, ok: false, code: err?.code ?? 'ERROR', message: String(err?.message ?? err) });
+      if (stopOnError) {
+        aborted = true;
+        abortedAt = step.index;
+        break;
+      }
+    }
+  }
+
+  await logOk('page_batch', { tabId: id, count: actions.length }, started, {
+    ran: results.length,
+    aborted,
+  });
+  return {
+    ok: results.every((r) => r.ok),
+    results,
+    aborted,
+    abortedAt,
+    ms: Date.now() - started,
+  };
+}
+
+// ── control (pause / resume / lease) ────────────────────────────────────────
+
+async function pause({ reason = 'pause-button' } = {}) {
+  const state = await lease.setPaused(true, { reason });
+  // Defence in depth: the daemon refuses action tools too, so Pause holds even if
+  // this worker is wedged. Best-effort — the extension's refusal is already in
+  // force either way.
+  const remote = await bridge.setPaused(true).catch(() => null);
+  const target = await tabs.getTarget();
+  if (target?.tabId) await overlayState(target.tabId, { state: 'paused', label: LABELS.PAUSED });
+  await push({ step: 'pause', reason, daemonPaused: remote?.ok ?? false });
+  return state;
+}
+
+async function resume() {
+  const state = await lease.setPaused(false);
+  const remote = await bridge.setPaused(false).catch(() => null);
+  const target = await tabs.getTarget();
+  if (target?.tabId) {
+    await overlayState(target.tabId, { state: 'running', label: LABELS.RUNNING }).catch(() => {});
+  }
+  await push({ step: 'resume', daemonResumed: remote?.ok ?? false });
+  return state;
+}
+
+/**
+ * Stop: pause, drop the target, release the debugger, and clear the screen.
+ *
+ * All four, because "stopped" has to be true of the browser and not only of the
+ * lease: a badge still claiming control, or an infobar still saying this extension
+ * is debugging the browser, contradicts what the person just pressed.
+ */
+async function stop() {
+  const state = await pause({ reason: 'stop-button' });
+  const target = await tabs.getTarget();
+  if (target?.tabId) {
+    await overlayState(target.tabId, { state: 'disconnected', label: LABELS.DISCONNECTED, active: false, visible: false }).catch(() => {});
+  }
+  await tabs.clearTarget().catch(() => null);
+  await dbg.detachAllExcept(null).catch(() => {});
+  await push({ step: 'stop' });
+  return state;
+}
+
+/**
+ * Point the agent at a tab, and move every visual with it.
+ *
+ * Selecting a target is the moment ownership changes, so it is the moment the old
+ * tab must go back to looking like an ordinary tab.
+ */
+async function selectTarget(tabId) {
+  const previous = await tabs.getTarget().catch(() => null);
+  const target = await tabs.setTarget(tabId);
+  if (previous?.tabId && previous.tabId !== target.tabId) {
+    await overlayState(previous.tabId, {
+      state: 'disconnected',
+      label: LABELS.DISCONNECTED,
+      active: false,
+      visible: false,
+    }).catch(() => {});
+    await dbg.detach(previous.tabId).catch(() => {});
+  }
+  await ensureOverlay(target.tabId).catch(() => null);
+  return target;
+}
+
+/** Overlay feedback for whichever tab has a dialog open. Called by the alarm. */
+async function reflectDialogs() {
+  const pendingDialogs = dialog.anyOpen();
+  for (const entry of pendingDialogs) {
+    const target = await tabs.getTarget().catch(() => null);
+    if (target?.tabId !== entry.tabId) continue;
+    const label = LABELS.DIALOG(entry.kind);
+    await overlayState(entry.tabId, { state: 'confirm', label }).catch(() => {});
+  }
+  return pendingDialogs;
+}
+
+async function status() {
+  const target = await tabs.getTarget();
+  return {
+    ...lease.snapshot(),
+    target,
+    pendingConfirms: pendingConfirmList(),
+    dialogs: dialog.anyOpen(),
+    grants: await grant.listGrants(),
+    policy: await policy.read(),
+  };
+}
+
+// ── human input from the content script ─────────────────────────────────────
+
+async function handleHumanInput(message, sender) {
+  const tabId = sender?.tab?.id ?? null;
+  const result = await lease.observeHuman(message.kind, {
+    tabId,
+    x: message.x ?? null,
+    y: message.y ?? null,
+    buttons: message.buttons ?? null,
+    why: message.why ?? null,
+  });
+  if (result.transitioned) {
+    if (tabId) {
+      await overlayState(tabId, { state: 'paused', label: LABELS.PAUSED_BY_USER }).catch(() => {});
+    }
+    await push({ step: 'lease-yielded-to-user', tabId, kind: message.kind });
+    // Keep the YIELDING state until the in-flight action releases; finishYield is
+    // called by input.drag after it lets go of the button.
+    if (message.kind !== 'pointermove') await lease.finishYield();
+  }
+  return { ok: true, state: result.state };
+}
+
+// ── lifecycle ───────────────────────────────────────────────────────────────
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (!message || typeof message.type !== 'string') return;
+
+  if (message.type === 'human-input') {
+    handleHumanInput(message, sender).then(reply, (err) => reply({ ok: false, error: String(err?.message ?? err) }));
+    return true;
+  }
+  if (message.type === 'overlay-ready') {
+    // Every tab loads the content script, and almost none of them belong to the
+    // agent. So the default answer is "stay invisible" — the frame is drawn only
+    // for the tab the agent actually has.
+    //
+    // Watching for human input stays off either way: nothing is in flight yet, so
+    // every ordinary mouse move would be read as a takeover.
+    const tabId = sender?.tab?.id;
+    if (tabId) {
+      isAgentTab(tabId).then((mine) => {
+        tell(tabId, {
+          type: 'overlay-state',
+          active: false,
+          state: mine ? 'running' : 'disconnected',
+          label: mine ? LABELS.RUNNING : LABELS.DISCONNECTED,
+          visible: mine,
+        }).catch(() => {});
+      });
+    }
+    reply({ ok: true });
+    return true;
+  }
+
+  // Panel → worker
+  const panelCalls = {
+    pause: () => pause({ reason: message.reason ?? 'pause-button' }),
+    stop: () => stop(),
+    resume: () => resume(),
+    status: () => status(),
+    confirm: () => answerConfirm(message.id, message.allow),
+    grant: () => grant.grant(message.origin, { scope: message.scope }),
+    forget: () => grant.forget(message.origin),
+    grants: () => grant.listGrants(),
+    policy: () => policy.read(),
+    'set-policy': () => policy.write(message.patch ?? {}),
+    'select-target': () => selectTarget(message.tabId),
+    // "Use the tab I am looking at" — the explicit version of the boot default.
+    'adopt-active': async () => {
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!active) throw new ShellError(ERR.NO_TARGET, 'No active tab.');
+      return selectTarget(active.id);
+    },
+    tabs: () => tabs.listTabs(),
+  };
+  if (panelCalls[message.type]) {
+    panelCalls[message.type]().then(
+      (result) => reply({ ok: true, result }),
+      (err) => reply({ ok: false, code: err.code ?? 'ERROR', message: String(err?.message ?? err) }),
+    );
+    return true;
+  }
+});
+
+chrome.debugger.onDetach.addListener(async (source, reason) => {
+  await push({ step: 'debugger-detached-by-chrome', tabId: source.tabId, reason });
+  if (reason === 'target_closed') return;
+  const target = await tabs.getTarget().catch(() => null);
+  if (target?.tabId === source.tabId) {
+    await overlayState(source.tabId, { state: 'disconnected', label: LABELS.DISCONNECTED }).catch(() => {});
+  }
+});
+
+const RECONCILE_ALARM = 'cas-reconcile';
+const SWEEP_ALARM = 'cas-sweep';
+const BRIDGE_REVIVE_ALARM = 'cas-bridge-revive';
+
+async function installAlarms() {
+  await chrome.alarms.create(RECONCILE_ALARM, { periodInMinutes: 0.5 }).catch(() => {});
+  await chrome.alarms.create(SWEEP_ALARM, { periodInMinutes: 15 }).catch(() => {});
+  await chrome.alarms.create(BRIDGE_REVIVE_ALARM, { periodInMinutes: 0.5 }).catch(() => {});
+}
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === RECONCILE_ALARM) {
+    await reflectDialogs().catch(() => {});
+    const target = await tabs.getTarget().catch(() => null);
+    if (target?.tabId) await dbg.reconcile(target.tabId).catch(() => {});
+    await dbg.sweepGoneTabs().catch(() => {});
+    // Nothing should still be attached unless it is the tab being driven. This is
+    // what takes the "started debugging this browser" infobar away when the agent
+    // is idle, including after a worker restart that left an attachment orphaned.
+    if (!lease.snapshot().dispatching) {
+      await dbg.detachAllExcept(target?.tabId ?? null).catch(() => {});
+    }
+  }
+  if (alarm.name === SWEEP_ALARM) {
+    await groups.sweepIdle({ maxIdleMinutes: 30 }).catch(() => {});
+  }
+  if (alarm.name === BRIDGE_REVIVE_ALARM) {
+    // A terminated worker drops the long-poll; this brings it back without
+    // waiting for a user action.
+    await bridge.ensureRunning().catch(() => {});
+  }
+});
+
+/**
+ * Pick a sensible starting target.
+ *
+ * Without this, a fresh install has no target tab and every tool answers
+ * NO_TARGET — the panel says "no tab selected" and nothing the person does in it
+ * can fix that, because there was no control for it. Measured while writing the
+ * first-run checklist: step 2 would have failed on a clean profile.
+ *
+ * It only fills in an *empty* target. It never re-points an existing one, because
+ * silently following the person's tab switches would let the agent act on a tab
+ * they did not choose.
+ */
+async function adoptActiveTab() {
+  const existing = await tabs.getTarget().catch(() => null);
+  if (existing?.tabId) {
+    const alive = await chrome.tabs.get(existing.tabId).catch(() => null);
+    if (alive) return existing;
+  }
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const candidate =
+    active && !/^(chrome|edge|about|devtools|chrome-extension):/i.test(active.url ?? '') ? active : null;
+  if (!candidate) return null;
+  return tabs.setTarget(candidate.id).catch(() => null);
+}
+
+async function boot(reasonName) {
+  await push({ step: reasonName, version: chrome.runtime.getManifest().version });
+  await lease.restore();
+  await installAlarms();
+  await adoptActiveTab().catch(() => {});
+  const target = await tabs.getTarget().catch(() => null);
+  if (target?.tabId) await dbg.ensureAttached(target.tabId).catch(() => {});
+  // The bridge only runs when a daemon has provisioned a secret; without one the
+  // extension is a normal local tool and opens no connection.
+  await bridge.ensureRunning().catch(() => {});
+}
+
+chrome.runtime.onInstalled.addListener(() => boot('installed'));
+chrome.runtime.onStartup.addListener(() => boot('startup'));
+
+/**
+ * A tab the agent's own click opened belongs to the agent.
+ *
+ * `tabs_create` is not the only way the agent makes a tab: clicking a link, or a
+ * button that calls window.open, opens one too — and that is how every "new
+ * project" flow works. Those tabs were not owned, so the agent could not group
+ * them, could not close them, and (reported from use) left a pile of them behind
+ * after a test.
+ *
+ * The evidence is narrow on purpose: a new tab whose opener is the target tab,
+ * created within a moment of the agent dispatching input. A tab the person opens
+ * from the same page while the agent happens to be working is the one false
+ * positive, and it is bounded by that time window rather than by a guess.
+ */
+const OPENED_BY_CLICK_WINDOW_MS = 5000;
+chrome.tabs.onCreated.addListener(async (tab) => {
+  const target = await tabs.getTarget().catch(() => null);
+  if (!target?.tabId) return;
+  if (tab.openerTabId !== target.tabId) return;
+  if (Date.now() - lastAgentInputAt > OPENED_BY_CLICK_WINDOW_MS) return;
+  // Never re-claim a tab that already exists in the person's own history.
+  if (tab.id === undefined) return;
+  await tabs.markOwned(tab.id).catch(() => {});
+  if (/^https?:/.test(tab.url ?? tab.pendingUrl ?? '')) {
+    await groups.groupForDomain(tab.id).catch(() => null);
+  }
+  await push({ step: 'tab-adopted', tabId: tab.id, reason: 'opened by an agent click', opener: tab.openerTabId });
+});
+
+chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() => {});
+
+// ── test / daemon bridge ────────────────────────────────────────────────────
+// This is the same surface the daemon drives. Nothing here is test-only except
+// the deliberately small helpers at the end.
+
+/**
+ * Wrap an action entry point so that two things can never be forgotten:
+ *   1. a failure does not leave the lease held;
+ *   2. every failure is logged with its tool name and outcome — the panel has to
+ *      show refusals and aborts, not just successes.
+ */
+// Tools that legitimately keep a press alive or release it themselves. Everything
+// else that *dispatches input* must let go of an orphaned press first — but read
+// tools must not: asking where the cursor is should not cancel a hold.
+const RELEASE_TOOLS = new Set(['page_mouse_up', 'page_drag', 'page_batch', 'page_mouse_down']);
+const ACTION_TOOLS = new Set([
+  'page_click',
+  'page_type',
+  'page_key',
+  'page_drag',
+  'page_scroll',
+  'page_mouse_move',
+  'page_hold_key',
+  'page_batch',
+  'page_mouse_up',
+]);
+
+/**
+ * When the agent last dispatched input. Used only to decide whether a newly
+ * created tab was opened *by* the agent's click.
+ *
+ * A window rather than a flag, because there is no event that says "the click
+ * finished opening its tab": the tab appears whenever Chrome gets to it.
+ */
+let lastAgentInputAt = 0;
+function noteAgentInput() {
+  lastAgentInputAt = Date.now();
+}
+
+function leasedTool(name, fn) {
+  return async (...args) => {
+    const started = Date.now();
+    try {
+      if (ACTION_TOOLS.has(name)) noteAgentInput();
+      if (ACTION_TOOLS.has(name) && !RELEASE_TOOLS.has(name)) {
+        const target = await tabs.getTarget().catch(() => null);
+        if (target?.tabId) await releaseOrphan(target.tabId, `before ${name}`);
+      }
+      return await fn(...args);
+    } catch (err) {
+      await push({
+        step: 'action',
+        tool: name,
+        outcome: outcomeOf(err),
+        code: err?.code ?? null,
+        message: String(err?.message ?? err).slice(0, 300),
+        ms: Date.now() - started,
+      }).catch(() => {});
+      throw err;
+    } finally {
+      // The lease is held for one action, not for the session. Leaving it HELD
+      // between calls made the next stray pointer movement over the page look like
+      // a takeover, and the following call was refused with LEASE_LOST — measured
+      // at click 1 of a 100-click run, with the pointer 700+ px away and no action
+      // in flight. A failed action is covered too: this runs on the error path.
+      await lease.release().catch(() => {});
+    }
+  };
+}
+
+/**
+ * Run the dispatching part of an action inside a declared session.
+ *
+ * The overlay classifies input by "is an action in flight" rather than by a
+ * timing window, because a pointerdown can cross service-worker → content-script
+ * IPC later than any window short enough to be honest. Opening the session here —
+ * where the tab id is known and immediately before the input goes out — keeps the
+ * declaration in one place per action instead of scattering it through the
+ * detector.
+ */
+async function withAction(tabId, fn) {
+  await actionSession(tabId, 'begin').catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    await actionSession(tabId, 'end').catch(() => {});
+  }
+}
+
+globalThis.__agentShell = {
+  // read / inspect
+  tabsList,
+  pageFrames,
+  status,
+  log: readLog,
+  clearLog,
+  pendingConfirmList,
+  dialogStatus: (tabId) => tabs.resolveTargetTab(tabId).then((id) => dialog.pending(id)),
+  // act
+  tabsSelect,
+  pageClick: leasedTool('page_click', pageClick),
+  pageType: leasedTool('page_type', pageType),
+  pageKey: leasedTool('page_key', pageKey),
+  pageDrag: leasedTool('page_drag', pageDrag),
+  pageScroll: leasedTool('page_scroll', pageScroll),
+  pageDialog: leasedTool('page_dialog', pageDialog),
+  pageFind: leasedTool('page_find', pageFind),
+  pageGetText: leasedTool('page_get_text', pageGetText),
+  pageConsole: leasedTool('page_console', pageConsole),
+  pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),
+  pageMouseUp: leasedTool('page_mouse_up', pageMouseUp),
+  pageMouseMove: leasedTool('page_mouse_move', pageMouseMove),
+  pageHoldKey: leasedTool('page_hold_key', pageHoldKey),
+  pageCursorPosition: leasedTool('page_cursor_position', pageCursorPosition),
+  pageBatch: leasedTool('page_batch', pageBatch),
+  updatePlan: leasedTool('update_plan', updatePlan),
+  resizeWindow: leasedTool('resize_window', resizeWindow),
+  zoomPage: leasedTool('zoom', zoomPage),
+  pageNavigate: leasedTool('page_navigate', pageNavigate),
+  tabsClose: leasedTool('tabs_close', tabsClose),
+  tabsCreate: leasedTool('tabs_create', tabsCreate),
+  pageSnapshot: leasedTool('page_snapshot', pageSnapshot),
+  pageScreenshot: leasedTool('page_screenshot', pageScreenshot),
+  groupUpdate,
+  // control
+  pause,
+  resume,
+  stop,
+  answerConfirm,
+  grant: (origin, opts) => grant.grant(origin, opts),
+  forget: (origin) => grant.forget(origin),
+  listGrants: () => grant.listGrants(),
+  policy: {
+    read: () => policy.read(),
+    write: (patch) => policy.write(patch),
+    snapshot: () => policy.snapshot(),
+  },
+  // overlay / lease introspection
+  overlay: {
+    mount: async (tabId) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      return ensureOverlay(id);
+    },
+    probe: async (tabId) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      return tell(id, { type: 'agent-probe' });
+    },
+    move: async (
+      tabId,
+      { x, y, mode = 'immediate', state = 'running', label = LABELS.RUNNING, pressed, holding, action },
+    ) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      return cursor(id, {
+        x,
+        y,
+        mode,
+        state,
+        label,
+        ...(pressed === undefined ? {} : { pressed }),
+        ...(holding === undefined ? {} : { holding }),
+        ...(action === undefined ? {} : { action }),
+      });
+    },
+    state: async (tabId, state, label) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      return overlayState(id, { state, label });
+    },
+    sample: async (tabId, op) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      return tell(id, { type: 'overlay-sample', op });
+    },
+    /**
+     * Drive a path from inside the worker, the way a real action does.
+     * Round-tripping each point through an external caller adds its own latency
+     * and would make a lag measurement describe the test harness, not the
+     * product.
+     */
+    path: async (tabId, { points, mode = 'glide', stepDelayMs = 9 }) => {
+      const id = await tabs.resolveTargetTab(tabId);
+      const started = Date.now();
+      for (const p of points) {
+        await cursor(id, { x: p.x, y: p.y, mode, state: 'running' });
+        if (stepDelayMs) await sleep(stepDelayMs);
+      }
+      return { ok: true, points: points.length, ms: Date.now() - started, mode };
+    },
+  },
+  lease: {
+    state: () => lease.snapshot(),
+    acquire: (reason) => lease.acquire({ reason }),
+    yield: (reason) => lease.yieldToUser(reason),
+    reset: () => lease.__testing.reset(),
+  },
+  debug: {
+    attach: (tabId) => dbg.attach(tabId),
+    detach: (tabId) => dbg.detach(tabId),
+    ensure: (tabId) => dbg.ensureAttached(tabId),
+    reconcile: (tabId) => dbg.reconcile(tabId),
+    isAttached: (tabId) => dbg.isAttached(tabId),
+    attachedTabIds: () => dbg.attachedTabIds(),
+    send: (tabId, method, params) => dbg.sendCommand(tabId, method, params),
+  },
+  groups: {
+    forDomain: (tabId, opts) => groups.groupForDomain(tabId, opts),
+    sweep: (opts) => groups.sweepIdle(opts),
+    list: () => groups.listGroups(),
+  },
+  refs: {
+    invalidate: (tabId) => refs.invalidate(tabId),
+    last: (tabId) => refs.lastSnapshotFor(tabId),
+  },
+  bridge: {
+    configure: (opts) => bridge.configure(opts),
+    start: () => bridge.start(),
+    stop: () => bridge.stop(),
+    status: () => bridge.status(),
+    pollOnce: () => bridge.pollOnce(),
+  },
+  palette: PALETTE,
+  labels: LABELS,
+  storageKeys: STORAGE,
+};
+
+dialog.listen();
+consoleCapture.listen();
+
+// ── panel presence, shortcuts, context menu, notifications ──────────────────
+const panelPorts = new Set();
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== 'cas-panel') return;
+  panelPorts.add(port);
+  port.onDisconnect.addListener(() => panelPorts.delete(port));
+});
+const panelIsOpen = () => panelPorts.size > 0;
+
+commands.listen({
+  stop: () => stop(),
+  openPanel: async () => {
+    const target = await tabs.getTarget().catch(() => null);
+    const windowId = target?.windowId ?? (await chrome.windows.getLastFocused()).id;
+    await chrome.sidePanel.open({ windowId }).catch(() => {});
+  },
+  logger: (line) => push({ step: 'command', line }),
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({ id: 'cas-about-page', title: 'Ask agent about this page', contexts: ['page'] });
+    chrome.contextMenus.create({ id: 'cas-about-selection', title: 'Ask agent about selection', contexts: ['selection'] });
+  });
+});
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  // Record the request and open the panel. Deliberately no tool call: a context
+  // menu that silently acts would let the agent do something because the person
+  // right-clicked, without them having asked for it.
+  await push({ step: 'context-menu', menuId: info.menuId, tabId: tab?.id ?? null, hasSelection: Boolean(info.selectionText) });
+});
+
+boot('worker-started');

@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "CDP Control Probe",
+  "version": "1.0",
+  "permissions": ["debugger", "tabs", "tabGroups", "scripting", "activeTab", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js", "type": "module" }
+}

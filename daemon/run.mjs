@@ -1,0 +1,147 @@
+// Daemon entry point: one bridge (loopback HTTP) + one MCP server (stdio).
+//
+// `npm run daemon` runs daemon/mcp/server.mjs, which imports startDaemon from
+// here, so both entry points wire the pieces the same way.
+
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+import { createBridge, defaultPort } from './bridge.mjs';
+import { auditPath } from './audit.mjs';
+import * as pairings from './pairing.mjs';
+import { clearSession, stateDir, writeSession } from './session.mjs';
+import { resolveExtensionId } from '../extension/src/install-host.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+/**
+ * Chrome sends `Origin: chrome-extension://<id>` from an extension service
+ * worker's fetch. The extension id is fixed by manifest.json, so trusting it is
+ * narrower than trusting every `chrome-extension://` origin — and the request
+ * still needs the HMAC secret. Falls back to no trusted origin (strict loopback)
+ * when the manifest cannot be read.
+ */
+function extensionOrigins() {
+  try {
+    return [`chrome-extension://${resolveExtensionId(path.join(ROOT, 'extension'))}`];
+  } catch {
+    return [];
+  }
+}
+
+let cachedStdio = null;
+/**
+ * daemon/mcp/server.mjs imports startDaemon for its own CLI entry point, so this
+ * module must not import it back at module scope (that deadlocks the top-level
+ * await). When server.mjs is the entry it passes its startStdioServer in; when
+ * run.mjs is the entry, we load it lazily here.
+ */
+async function loadStdio() {
+  if (!cachedStdio) cachedStdio = (await import('./mcp/server.mjs')).startStdioServer;
+  return cachedStdio;
+}
+
+/**
+ * Start the daemon. Resolves once the bridge is listening and stdio is pumped.
+ * All diagnostics go to stderr; stdout belongs to the MCP protocol.
+ */
+export async function startDaemon({
+  startStdioServer,
+  port = defaultPort(),
+  host = '127.0.0.1',
+  jobTimeoutMs,
+  trustedExtensionOrigins = extensionOrigins(),
+  input = process.stdin,
+  output = process.stdout,
+  logger = (line) => process.stderr.write(`${line}\n`),
+  exit = (code) => process.exit(code),
+} = {}) {
+  const startStdio = startStdioServer ?? (await loadStdio());
+
+  // Stable secret + session file: the native host answers the extension from the
+  // file, so both sides must agree on a secret that survives a daemon restart.
+  // Skipped entirely when CAS_BRIDGE_SECRET is set, and never called by tests.
+  const adopted = pairings.adoptPersistentSecret();
+
+  const bridge = await createBridge({
+    port,
+    host,
+    jobTimeoutMs,
+    trustedExtensionOrigins,
+    logger,
+  });
+
+  // Decide this before `stop` exists: `stop` closes over it, and a const declared
+  // after `stop` is in its temporal dead zone if the bridge fails to start and
+  // stop() runs early.
+  // Publish only when this is *the* daemon the extension should use.
+  //
+  // The first version of this check compared the bound port to defaultPort(), and
+  // defaultPort() reads AGENT_SHELL_PORT — so a test that set a random port compared
+  // equal to itself, published a session pointing at that random port, and deleted
+  // the file on exit. Running the suite therefore killed the live daemon's bridge,
+  // repeatedly. The rule is now explicit: no AGENT_SHELL_PORT override means this is
+  // the real daemon; an override means it is a test or a second instance.
+  const publishesSession =
+    process.env.CAS_PUBLISH_SESSION === '1' || process.env.AGENT_SHELL_PORT === undefined;
+
+  let stopping = false;
+  const stop = async (code = 0) => {
+    if (stopping) return;
+    stopping = true;
+    await bridge.close().catch(() => {});
+    // A leftover session file would point the next extension at a dead port. Only
+    // clear the one this daemon published.
+    if (publishesSession) clearSession();
+    exit(code);
+  };
+
+  const stdio = startStdio({
+    input,
+    output,
+    bridge,
+    version: bridge.version,
+    logger,
+    onExit: (code) => {
+      void stop(code ?? 0);
+    },
+  });
+
+  process.once('SIGINT', () => void stop(0));
+  process.once('SIGTERM', () => void stop(0));
+  process.once('SIGHUP', () => void stop(0));
+
+  // Publish the session file only for the daemon the extension should actually
+  // talk to. A test or second daemon on an ephemeral port must not overwrite — and
+  // then delete on exit — the real one's file. That happened: running the gate
+  // suite wiped ~/.chrome-agent-shell/session.json out from under a live daemon,
+  // and the extension silently lost its bridge.
+  const sessionFile = publishesSession
+    ? writeSession({ port: bridge.port ?? port, secret: adopted.secret, version: bridge.version })
+    : null;
+
+  logger(
+    `[cas-daemon] bridge ${bridge.url} (loopback only, HMAC pairing) | ` +
+      `audit ${auditPath()} | secret ${
+        adopted.source === 'env'
+          ? 'from CAS_BRIDGE_SECRET'
+          : `from ${adopted.created ? 'new' : 'existing'} ${path.join(stateDir(), 'secret')}`
+      }`,
+  );
+  logger(
+    sessionFile
+      ? `[cas-daemon] session file ${sessionFile} (0600) — the native host hands this to the extension`
+      : `[cas-daemon] not publishing a session file (port ${bridge.port ?? port} is not the default; ` +
+          'set CAS_PUBLISH_SESSION=1 to publish anyway)',
+  );
+  logger('[cas-daemon] MCP over stdio; extension should long-poll ' + `${bridge.url}/jobs?wait=20000`);
+
+  return { bridge, stdio, stop, sessionFile };
+}
+
+const isMain =
+  typeof process.argv[1] === 'string' &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (isMain) {
+  await startDaemon();
+}

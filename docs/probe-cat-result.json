@@ -1,0 +1,121 @@
+[
+  {
+    "origin": {
+      "x": 18,
+      "y": 38.5
+    },
+    "points": 915,
+    "step": "origin",
+    "strokes": 24
+  },
+  {
+    "n": 1,
+    "name": "head",
+    "step": "stroke"
+  },
+  {
+    "n": 7,
+    "name": "pupil-l",
+    "step": "stroke"
+  },
+  {
+    "n": 13,
+    "name": "whisker-l1",
+    "step": "stroke"
+  },
+  {
+    "n": 19,
+    "name": "body",
+    "step": "stroke"
+  },
+  {
+    "dispatched": 915,
+    "mode": "glide",
+    "stats": {
+      "devMax": 419.86,
+      "devMean": 7.4,
+      "devP50": 4.05,
+      "devP95": 21.41,
+      "droppedFrames": 0,
+      "durationMs": 14024.9,
+      "fps": 119,
+      "frameMedianMs": 8.4,
+      "frames": 1266,
+      "mode": "glide"
+    },
+    "step": "pass-A",
+    "wallMs": 14033
+  },
+  {
+    "bytes": 264760,
+    "clip": {
+      "height": 642,
+      "scale": 1,
+      "width": 1082,
+      "x": 18,
+      "y": 38
+    },
+    "step": "shot-A"
+  },
+  {
+    "dispatched": 151,
+    "mode": "immediate",
+    "stats": {
+      "devMax": 0,
+      "devMean": 0,
+      "devP50": 0,
+      "devP95": 0,
+      "droppedFrames": 0,
+      "durationMs": 1691.5,
+      "fps": 119,
+      "frameMedianMs": 8.4,
+      "frames": 174,
+      "mode": "immediate"
+    },
+    "step": "pass-B",
+    "wallMs": 1704
+  },
+  {
+    "step": "ui",
+    "ui": {
+      "badgeBg": "rgb(12, 92, 140)",
+      "badgeColor": "rgb(255, 255, 255)",
+      "frameBorder": "rgb(12, 92, 140)",
+      "label": "Agent is controlling this tab",
+      "mode": "immediate",
+      "pointerEvents": "none",
+      "rendered": {
+        "x": 130,
+        "y": 508.5
+      },
+      "target": {
+        "x": 130,
+        "y": 508.5
+      }
+    }
+  },
+  {
+    "bytes": 324748,
+    "step": "shot-B"
+  },
+  {
+    "canvas": {
+      "darkPixels": 15958,
+      "downs": 25,
+      "moves": 1041,
+      "stray": 0,
+      "trustedAll": true,
+      "trustedN": 25,
+      "unpressed": 0,
+      "ups": 25
+    },
+    "step": "canvas"
+  },
+  {
+    "gid": 482009876,
+    "step": "tab-group"
+  },
+  {
+    "step": "done"
+  }
+]

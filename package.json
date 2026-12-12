@@ -1,0 +1,41 @@
+{
+  "name": "chrome-agent-shell",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "description": "AI agent control of the user's own Chrome, with a visible side panel, tab group and agent cursor.",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test tests/unit/*.test.mjs",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e/*.spec.mjs",
+    "test:overlay-align": "node --test tests/e2e/overlay-align.spec.mjs",
+    "test:click-through": "node --test tests/e2e/click-through.spec.mjs",
+    "test:trusted": "node --test tests/e2e/trusted.spec.mjs",
+    "test:cursor-lag": "node --test tests/e2e/cursor-lag.spec.mjs",
+    "test:lease": "node --test tests/e2e/lease.spec.mjs",
+    "test:stale-ref": "node --test tests/e2e/stale-ref.spec.mjs",
+    "test:sensitive": "node --test tests/e2e/sensitive.spec.mjs",
+    "test:shadow": "node --test tests/e2e/shadow.spec.mjs",
+    "test:tooltip": "node --test tests/e2e/tooltip.spec.mjs",
+    "test:dialog": "node --test tests/e2e/dialog.spec.mjs",
+    "test:truncation": "node --test tests/e2e/truncation.spec.mjs",
+    "test:find": "node --test tests/e2e/find.spec.mjs",
+    "test:read-tools": "node --test tests/e2e/read-tools.spec.mjs",
+    "test:iframe": "node --test tests/e2e/iframe.spec.mjs",
+    "test:focus": "node --test tests/e2e/focus.spec.mjs",
+    "test:pointer": "node --test tests/e2e/pointer.spec.mjs",
+    "test:batch": "node --test tests/e2e/batch.spec.mjs",
+    "test:ux": "node --test tests/e2e/browser-ux.spec.mjs",
+    "test:policy": "node --test tests/e2e/policy.spec.mjs",
+    "test:truthful": "node --test tests/e2e/truthful.spec.mjs",
+    "test:stable": "CODEWHALE_CHROME=stable node --test --test-concurrency=1 tests/e2e/gates.mjs",
+    "test:gates": "node --test --test-concurrency=1 tests/e2e/gates.mjs",
+    "daemon": "node daemon/mcp/server.mjs",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.64.0"
+  }
+}

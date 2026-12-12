@@ -1,0 +1,12 @@
+<!doctype html><html><body style="margin:0">
+<canvas id="c" width="800" height="600" style="border:1px solid #ccc"></canvas>
+<script>
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+ctx.fillStyle = '#fff'; ctx.fillRect(0,0,800,600);
+window.__strokes = 0;
+cv.addEventListener('pointerdown', e => { window.__down = true; window.__strokes++; });
+cv.addEventListener('pointermove', e => { if (window.__down) { ctx.strokeStyle='#000'; ctx.lineWidth=4; ctx.lineTo(e.offsetX, e.offsetY); ctx.stroke(); ctx.beginPath(); ctx.moveTo(e.offsetX, e.offsetY); } });
+cv.addEventListener('pointerup', () => { window.__down = false; });
+window.__trusted = [];
+cv.addEventListener('click', e => { window.__trusted.push(e.isTrusted); });
+</script></body></html>

@@ -1,0 +1,373 @@
+/* Agent overlay — whale blue.
+ *
+ * Two rules that exist because of a measured bug (B1, 2px offset on both axes):
+ *   1. box-sizing: border-box on every bordered part. With content-box, a 2px
+ *      border grows the real box by 4px while any centring offset stays based on
+ *      the declared width, so a bordered element ends up centred 2px right and
+ *      2px down. (That bug was found on a 34px ring, since removed in favour of
+ *      the cursor glyph — the rule still guards the frame.)
+ *   2. No negative margins. Centring is done with translate(-50%, -50%), which
+ *      is defined against the element's own border box, so it cannot drift.
+ *
+ * The cursor is anchored at its tip: translate3d(x, y) puts the glyph's (0,0) —
+ * the arrow point — exactly on the reported click coordinate.
+ */
+
+:host {
+  all: initial;
+}
+
+/* Geometry and state both live here, inside the closed shadow root. */
+.root {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  --x: 0px;
+  --y: 0px;
+  --stroke: #0C5C8C;
+  --glow: rgba(12, 92, 140, 0.17);
+  --soft: rgba(12, 92, 140, 0.42);
+  /* The veil is the "the agent is working here" tint. 0.17 alpha over 44 px was
+   * too faint to notice on a bright page, which is why it was reported as missing
+   * even though the rule was already there. */
+  --veil: rgba(12, 92, 140, 0.13);
+  --veil-edge: rgba(12, 92, 140, 0.30);
+  --veil-depth: 88px;
+  /* Corners are covered by both an edge band and a side band unless the bands are
+   * laid out to exclude them. This is the size of the two bands that are not
+   * full-height: viewport minus the top and bottom strips. */
+  --veil-span: calc(100% - (var(--veil-depth) * 2));
+  --frame-opacity: 1;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+.frame {
+  position: fixed;
+  inset: 0;
+  border: 3px solid var(--stroke);
+  box-shadow:
+    inset 0 0 0 1px var(--soft),
+    inset 0 0 44px var(--glow);
+  opacity: var(--frame-opacity);
+  pointer-events: none;
+  z-index: 2147483647;
+  transition: opacity 0.18s ease, border-color 0.18s ease;
+}
+
+/* The veil: a coloured band that fades inward from each edge.
+ *
+ * Four gradients in one element, each confined to its own strip by background-size
+ * and background-position. An earlier version let all four span the whole viewport,
+ * which stacked their alpha in the corners and along the top edge — measured from a
+ * screenshot as bands more than twice as dark as intended, with a hard vertical seam
+ * where one gradient's 14% stop met another's. Two mistakes there: overlapping
+ * layers, and a colour stop in the middle of a fade.
+ *
+ * Now: no overlap (the side bands skip the top and bottom strips), and each fade is
+ * pure edge→transparent, so there is no stop to cut a line across the page.
+ *
+ * It sits above the page and below the cursor, so it never intercepts a hit test
+ * (pointer-events: none) and never covers the thing being pointed at. */
+.veil {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2147483645;
+  background-image:
+    linear-gradient(to bottom, var(--veil-edge), transparent),
+    linear-gradient(to top, var(--veil-edge), transparent),
+    linear-gradient(to right, var(--veil-edge), transparent),
+    linear-gradient(to left, var(--veil-edge), transparent);
+  background-repeat: no-repeat;
+  background-size:
+    100% var(--veil-depth),
+    100% var(--veil-depth),
+    var(--veil-depth) var(--veil-span),
+    var(--veil-depth) var(--veil-span);
+  background-position:
+    top left,
+    bottom left,
+    left var(--veil-depth),
+    right var(--veil-depth);
+  opacity: 1;
+}
+
+/* Only a working agent breathes.
+ *
+ * Not paused, not disconnected, not "your turn to confirm": those are states that
+ * want a still picture, because the person has something to read or a decision to
+ * make. A pulse there would compete with the message it is meant to deliver. */
+.root[data-state="running"] .frame {
+  animation: frame-breathe 3.4s ease-in-out infinite;
+}
+
+.root[data-state="running"] .veil {
+  animation: veil-breathe 3.4s ease-in-out infinite;
+}
+
+/* One breath for both, so the border and its tint move together. Two independent
+ * periods would read as flicker. */
+@keyframes frame-breathe {
+  0%, 100% { opacity: var(--frame-opacity); }
+  50% { opacity: calc(var(--frame-opacity) * 0.62); }
+}
+
+@keyframes veil-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* A person who asked for less motion gets none of it. The tint stays, because it
+ * is information, not decoration. */
+@media (prefers-reduced-motion: reduce) {
+  .frame,
+  .veil {
+    animation: none;
+  }
+}
+
+.badge {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 80vw;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: var(--stroke);
+  color: #FFFFFF;
+  font: 600 12px/1.5 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
+  z-index: 2147483647;
+  transition: background-color 0.18s ease;
+}
+
+.badge[hidden] {
+  display: none;
+}
+
+/* Click ripple: the press feedback, instead of a permanent dot.
+ *
+ * The dot sat exactly on the arrow's tip and read as an artifact — the tip already
+ * marks the point, so a second mark on top of it looks like a blemish. A ripple
+ * says the same thing at the only moment it matters: the agent is pressing *now*.
+ *
+ * It is positioned like the dot was — centred on the reported coordinate — so it
+ * still proves where the click lands, just briefly. */
+.ripple {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--stroke);
+  opacity: 0;
+  /* No scale at rest. Scaling the idle element made its bounding box 4.9 px instead
+   * of 14, so a probe could not tell the declared size from an animation artefact.
+   * The scale lives entirely in the keyframes. */
+  transform: translate3d(var(--x), var(--y), 0) translate(-50%, -50%);
+  pointer-events: none;
+  z-index: 2147483646;
+  will-change: transform, opacity;
+}
+
+.ripple[data-firing="1"] {
+  animation: ripple-out 460ms cubic-bezier(0.22, 0.61, 0.36, 1) forwards;
+}
+
+@keyframes ripple-out {
+  0% {
+    opacity: 0.9;
+    transform: translate3d(var(--x), var(--y), 0) translate(-50%, -50%) scale(0.35);
+  }
+  70% {
+    opacity: 0.35;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--x), var(--y), 0) translate(-50%, -50%) scale(2.6);
+  }
+}
+
+.cursor {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 22px;
+  height: 22px;
+  /* no margin: the box origin is the click point */
+  transform: translate3d(var(--x), var(--y), 0);
+  transform-origin: 0 0;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+  z-index: 2147483647;
+  transition: opacity 0.15s ease;
+  will-change: transform;
+}
+
+.cursor svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+
+/* Action tooltip — what the agent is doing, attached to the cursor.
+ *
+ * Placed below-right of the contact point so it never covers the thing being
+ * acted on, and flipped up when the point is near the bottom edge. It is
+ * informational only: pointer-events stays none, so it cannot swallow a click,
+ * and it never becomes a button or a dialog (README §7.3.10). */
+.tip {
+  position: fixed;
+  left: 0;
+  top: 0;
+  max-width: 240px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--stroke);
+  color: #ffffff;
+  font: 600 11px/1.45 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+  transform: translate3d(var(--x), var(--y), 0) translate(14px, 10px);
+  opacity: 0;
+  transition: opacity 0.12s ease, background-color 0.18s ease;
+  pointer-events: none;
+  z-index: 2147483647;
+}
+
+.tip[data-show="1"] {
+  opacity: 1;
+}
+
+/* Near the right/bottom edge the bubble would leave the viewport: flip it to the
+ * other side of the point. */
+.tip[data-flip-x="1"] {
+  transform: translate3d(var(--x), var(--y), 0) translate(calc(-100% - 14px), 10px);
+}
+
+.tip[data-flip-y="1"] {
+  transform: translate3d(var(--x), var(--y), 0) translate(14px, calc(-100% - 10px));
+}
+
+.tip[data-flip-x="1"][data-flip-y="1"] {
+  transform: translate3d(var(--x), var(--y), 0) translate(calc(-100% - 14px), calc(-100% - 10px));
+}
+
+.root[data-state="paused"] .tip,
+.root[data-state="disconnected"] .tip {
+  opacity: 0;
+}
+
+/* A child frame draws nothing. Every visual lives in the top frame, because the
+ * coordinates the product uses are top-frame viewport coordinates — drawing the
+ * cursor at (x, y) inside an iframe would place it at the wrong spot on screen.
+ * Child frames exist for one reason: hearing the person's input so the lease can
+ * yield (see overlay.js). */
+.root[data-frame="child"] .frame,
+.root[data-frame="child"] .veil,
+.root[data-frame="child"] .badge,
+.root[data-frame="child"] .cursor,
+.root[data-frame="child"] .ripple,
+.root[data-frame="child"] .tip {
+  display: none;
+}
+
+/* ── states ─────────────────────────────────────────────────────────────────
+ * State lives on .root inside the closed shadow root, never on the host: an
+ * attribute on the host is readable and writable by any page script, so driving
+ * the overlay from it would let the page repaint or hide a live agent.
+ *
+ * Whale blue means "agent working". Amber means the user must act. Grey means
+ * the user stopped it. Red means the agent is gone. Only four meanings. */
+
+.root[data-state="grant"] {
+  --stroke: #0C5C8C;
+  --frame-opacity: 0.45;
+}
+
+.root[data-state="grant"] .frame {
+  animation: breathe 1.6s ease-in-out infinite;
+}
+
+.root[data-state="confirm"] {
+  --stroke: #B45309;
+  --glow: rgba(180, 83, 9, 0.17);
+  --soft: rgba(180, 83, 9, 0.42);
+  --veil: rgba(180, 83, 9, 0.13);
+  --veil-edge: rgba(180, 83, 9, 0.30);
+}
+
+.root[data-state="paused"] {
+  --stroke: #6B7280;
+  --glow: rgba(107, 114, 128, 0.17);
+  --soft: rgba(107, 114, 128, 0.42);
+  --veil: rgba(107, 114, 128, 0.10);
+  --veil-edge: rgba(107, 114, 128, 0.24);
+  --frame-opacity: 0.75;
+}
+
+.root[data-state="disconnected"] {
+  --stroke: #B91C1C;
+  --glow: rgba(185, 28, 28, 0.17);
+  --soft: rgba(185, 28, 28, 0.42);
+  --veil: rgba(185, 28, 28, 0.10);
+  --veil-edge: rgba(185, 28, 28, 0.24);
+}
+
+/* Disconnected means the agent is gone, so its tint goes with it — a red wash over
+ * the page would be a standing accusation about a tab nobody is driving. */
+.root[data-state="disconnected"] .veil {
+  display: none;
+}
+
+.root[data-state="paused"] .cursor,
+.root[data-state="paused"] .ripple,
+.root[data-state="disconnected"] .cursor,
+.root[data-state="disconnected"] .ripple {
+  opacity: 0;
+}
+
+/* Screenshots must show the page, not our paint.
+ *
+ * The overlay is real DOM in the page, so a CDP screenshot of the page captures it
+ * too — the agent would be reasoning about its own border and tint as if they were
+ * page content. This attribute hides everything for exactly as long as one capture
+ * takes. */
+.root[data-suppressed="1"] {
+  display: none !important;
+}
+
+.root[data-hidden="1"] {
+  display: none;
+}
+
+@keyframes breathe {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.6; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .frame {
+    animation: none !important;
+  }
+  .frame,
+  .badge,
+  .cursor,
+  .ripple,
+  .tip {
+    transition: opacity 0.12s linear !important;
+  }
+}

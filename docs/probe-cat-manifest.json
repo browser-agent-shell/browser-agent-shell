@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Agent Cursor Cat v2",
+  "version": "2.0",
+  "permissions": ["debugger", "tabs", "scripting", "storage", "tabGroups"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "sw.js", "type": "module" },
+  "content_scripts": [
+    { "js": ["overlay.js"], "matches": ["http://127.0.0.1:*/*"], "run_at": "document_start" }
+  ]
+}

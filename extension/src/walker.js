@@ -1,0 +1,835 @@
+// DOM walker. Runs inside the page through chrome.scripting.executeScript, so it
+// must be fully self-contained: no imports, no closures over module scope. That
+// is also its main failure mode — a closure reference throws at injection time
+// and the walker must throw, never silently return an empty page.
+//
+// Differences from a checker-style walker, each with a reason:
+//   1. A hidden container is marked hidden but its subtree is still walked. One
+//      wrapper with a failed visibility check must not erase the page (that is
+//      hypothesis H1 for bug B3).
+//   2. It reports diagnostics: node counts, what was skipped and why, and the
+//      time taken. The next time a snapshot looks empty, the numbers are already
+//      there instead of a guess.
+//   3. Budget is time-based (1.5 s) as well as count-based, so a huge page
+//      cannot lock the tab.
+//   5. Depth limit is 90, not 15. Measured on canva.com: at 15 the walker found
+//      45 interactive nodes; at 40 it found 444 against the page's own count of
+//      476. At 40 it still reported truncatedReason "depth" on a live logged-in
+//      Canva page (2026-12-13), so the default moved to 90 and `maxDepth` is now
+//      exposed on the tool: an agent that sees "depth" can raise it instead of
+//      guessing. See docs/b3-diagnosis.md.
+//   4. Closed shadow roots are readable here: chrome.dom.openOrClosedShadowRoot
+//      is available to the extension even when the page cannot see them.
+
+export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90, documentId = '', origin = '' } = {}) {
+  const started = performance.now();
+  const store = (globalThis.__agentShellRefs ??= {
+    documentId: null,
+    counter: 0,
+    byRef: new Map(),
+    byEl: new WeakMap(),
+    seenRefs: new Set(),
+  });
+  if (store.documentId !== documentId) {
+    store.documentId = documentId;
+    store.counter = 0;
+    store.byRef = new Map();
+    store.byEl = new WeakMap();
+    store.seenRefs = new Set();
+  }
+
+  const diag = {
+    totalNodes: 0,
+    visibleNodes: 0,
+    interactive: 0,
+    skipped: {
+      notVisible: 0,
+      ariaHidden: 0,
+      shadowClosed: 0,
+      displayNone: 0,
+      zeroBox: 0,
+      // Frames the walker could not enter. Reported rather than ignored: an agent
+      // that cannot see a frame has to know it is missing, not guess.
+      crossOriginFrames: 0,
+    },
+    sameOriginFrames: 0,
+    // Elements with a real box that checkVisibility() calls invisible: recorded so
+    // the disagreement is visible in every snapshot instead of being re-litigated.
+    checkVisibilityDisagrees: 0,
+    shadowRoots: { open: 0, closed: 0, unreadable: 0 },
+    timedOut: false,
+    // Truncation is reported explicitly. A walker that silently stops leaves the
+    // agent believing it has seen the whole page, which is the most dangerous
+    // kind of wrong: it looks like a complete answer.
+    truncated: false,
+    truncatedReason: null,
+    // Counted before the walk stops, so `shown` vs `reached` says how much was
+    // missed. `reached` is what the walker touched; `shown` is what the agent got.
+    reached: 0,
+    shown: 0,
+    budgetMs,
+    ms: 0,
+    documentId,
+    origin,
+  };
+  const outline = [];
+  // Elements that appear in the outline as interactive. Used after the walk to
+  // suppress the duplicate "text" rows that every ancestor container would
+  // otherwise emit: a 24-level wrapper stack produced 24 rows all named after the
+  // one button inside it, which is noise for the agent and pushes real content
+  // out of the outline budget.
+  const interactiveEls = [];
+  const textCandidates = [];
+
+  const INTERACTIVE = new Set([
+    'a', 'button', 'input', 'select', 'textarea', 'summary', 'details', 'label',
+    'option', 'dialog', 'form', 'video', 'audio',
+  ]);
+  const ROLES = new Set([
+    'button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'menu', 'menuitem',
+    'tab', 'switch', 'slider', 'searchbox', 'listbox', 'option', 'treeitem',
+  ]);
+
+  function truncate(text, max = 120) {
+    if (!text) return '';
+    const one = String(text).replace(/\s+/g, ' ').trim();
+    return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+  }
+
+  function accessibleName(el) {
+    const aria = el.getAttribute?.('aria-label');
+    if (aria) return truncate(aria);
+    const labelledBy = el.getAttribute?.('aria-labelledby');
+    if (labelledBy) {
+      const labelEl = el.ownerDocument.getElementById(labelledBy.split(/\s+/)[0]);
+      if (labelEl) return truncate(labelEl.textContent);
+    }
+    if (el.labels && el.labels.length) return truncate(el.labels[0].textContent);
+    const alt = el.getAttribute?.('alt');
+    if (alt) return truncate(alt);
+    const placeholder = el.getAttribute?.('placeholder');
+    if (placeholder) return truncate(placeholder);
+    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type)) {
+      return truncate(el.value || 'Submit');
+    }
+    const text = el.textContent;
+    if (text && text.trim()) return truncate(text);
+    // Deliberately NOT el.value (except for submit/button above, whose value is
+    // the label). A filled password field, an autofilled card number or a
+    // pre-filled OTP would otherwise be copied into the outline, wrapped in the
+    // "untrusted page content" envelope and handed to the agent as if it were a
+    // page label. The name is the field's identity, never its contents.
+    const title = el.getAttribute?.('title');
+    return title ? truncate(title) : '';
+  }
+
+  function roleOf(el) {
+    const explicit = el.getAttribute?.('role');
+    if (explicit) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic';
+    if (tag === 'button') return 'button';
+    if (tag === 'input') {
+      const t = (el.type || 'text').toLowerCase();
+      if (['button', 'submit', 'reset', 'image'].includes(t)) return 'button';
+      if (t === 'checkbox' || t === 'radio') return t;
+      if (t === 'range') return 'slider';
+      if (t === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'select') return 'combobox';
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'img') return 'img';
+    // A frame is a container we descend into, never an outline entry of its own.
+    if (tag === 'iframe' || tag === 'frame') return 'frame';
+    if (tag === 'li') return 'listitem';
+    if (tag === 'td' || tag === 'th') return 'cell';
+    if (tag === 'tr') return 'row';
+    if (tag === 'code' || tag === 'pre') return 'code';
+    if (tag === 'blockquote') return 'blockquote';
+    // Anything else that carries text is text. An allowlist of p/span/div made a
+    // page built from <section> or <article> elements come back with an empty
+    // outline while diagnostics reported 60 visible nodes — the same failure shape
+    // as bug B3, one level down. The walk decides what is a container (see
+    // `emitsText`); the role only labels it.
+    return 'text';
+  }
+
+  /**
+   * Whether this element is the *innermost* container of its text.
+   *
+   * Every ancestor of a paragraph also "contains" that paragraph's text, so
+   * emitting all of them produced 24 duplicate rows for one heading during the
+   * depth investigation. A container emits only if none of its element children
+   * carry text of their own — the deepest one speaks for the subtree.
+   */
+  function emitsText(el) {
+    for (const child of el.children) {
+      if (child.textContent && child.textContent.trim()) return false;
+    }
+    return true;
+  }
+
+  // Facts only — the sensitive decision is made in the service worker by
+  // sensitive.js, so the predicate has exactly one implementation to test.
+  function formFacts(el) {
+    const tag = el.tagName?.toLowerCase();
+    if (!['input', 'textarea', 'select'].includes(tag) && !el.isContentEditable) return null;
+    let webkitTextSecurity = null;
+    let fontFamily = null;
+    try {
+      const cs = getComputedStyle(el);
+      webkitTextSecurity = cs.getPropertyValue('-webkit-text-security') || null;
+      fontFamily = cs.fontFamily || null;
+    } catch {
+      /* detached or cross-origin */
+    }
+    return {
+      tag,
+      type: el.getAttribute?.('type'),
+      autocomplete: el.getAttribute?.('autocomplete'),
+      name: el.getAttribute?.('name'),
+      id: el.id || null,
+      placeholder: el.getAttribute?.('placeholder'),
+      ariaLabel: el.getAttribute?.('aria-label'),
+      inputMode: el.getAttribute?.('inputmode'),
+      contentEditable: el.isContentEditable || false,
+      webkitTextSecurity,
+      fontFamily,
+      // Whether the field already has a value, never how long it is: length is a
+      // side channel (a 6-digit OTP is a 6-character value) and the agent does not
+      // need it.
+      hasValue: typeof el.value === 'string' && el.value.length > 0,
+    };
+  }
+
+  // Frame offset, accumulated as the walk descends into same-origin iframes.
+  //
+  // Input.dispatchMouseEvent takes coordinates in the TOP frame's viewport, but
+  // getBoundingClientRect() inside an iframe is relative to that iframe. Adding the
+  // offsets here — once, as the walk passes through each frame — means every box
+  // that leaves the walker is already in the coordinate system the click will use.
+  // Doing it anywhere else (in the caller, per tool) is how "the cursor is in one
+  // place and the click happens in another" happens.
+  let frameOffset = { x: 0, y: 0 };
+
+  function boxOf(el) {
+    const r = el.getBoundingClientRect();
+    return {
+      x: +(r.x + frameOffset.x).toFixed(2),
+      y: +(r.y + frameOffset.y).toFixed(2),
+      w: +r.width.toFixed(2),
+      h: +r.height.toFixed(2),
+    };
+  }
+
+  /** Walk into an iframe's document, remembering its offset. */
+  function walkFrame(frameEl, depth) {
+    let doc = null;
+    try {
+      doc = frameEl.contentDocument;
+    } catch {
+      doc = null; // cross-origin
+    }
+    if (!doc || !doc.body) {
+      diag.skipped.crossOriginFrames += 1;
+      return;
+    }
+    const r = frameEl.getBoundingClientRect();
+    const saved = frameOffset;
+    frameOffset = {
+      x: saved.x + r.x + frameEl.clientLeft,
+      y: saved.y + r.y + frameEl.clientTop,
+    };
+    try {
+      walk(doc.body, depth + 1);
+    } finally {
+      frameOffset = saved;
+    }
+  }
+
+  /**
+   * Visibility, decided by layout first.
+   *
+   * Measured on canva.com: checkVisibility({checkOpacity, checkVisibilityCSS})
+   * says false for 64 interactive elements that have a real box on screen — it
+   * treats content-visibility:auto containers as invisible. Trusting it first
+   * marked most of that page "hidden". A zero-size box is the signal that does
+   * hold up; checkVisibility is kept only as a secondary hint for opacity.
+   */
+  function visible(el) {
+    let box = null;
+    try {
+      box = el.getBoundingClientRect();
+    } catch {
+      return { visible: false, reason: 'zeroBox', checkVisibility: null };
+    }
+    if (!box || box.width === 0 || box.height === 0) {
+      return { visible: false, reason: 'zeroBox', checkVisibility: null };
+    }
+    let checkVisibility = null;
+    try {
+      if (el.checkVisibility) {
+        checkVisibility = el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+      }
+    } catch {
+      checkVisibility = null;
+    }
+    return { visible: true, reason: null, checkVisibility };
+  }
+
+  function assignRef(el) {
+    const existing = store.byEl.get(el);
+    // Refs are never reused inside one document: a fresh snapshot hands out new
+    // ones, so a stale handle cannot silently point at a different element.
+    const ref = `e${++store.counter}`;
+    store.byEl.set(el, ref);
+    store.seenRefs.add(ref);
+    store.byRef.set(ref, new WeakRef(el));
+    return ref;
+  }
+
+  function markTruncated(reason) {
+    if (!diag.truncated) {
+      diag.truncated = true;
+      diag.truncatedReason = reason;
+    }
+  }
+
+  function walk(root, depth) {
+    if (performance.now() - started > budgetMs) {
+      diag.timedOut = true;
+      markTruncated('time');
+      return;
+    }
+    if (diag.totalNodes > maxNodes) {
+      markTruncated('nodes');
+      return;
+    }
+    if (depth > maxDepth) {
+      markTruncated('depth');
+      return;
+    }
+    const children = [];
+    // slots: walk the assigned nodes, not the fallback content
+    // Realm-safe checks: a node from a same-origin iframe belongs to that frame's
+    // realm, so `node instanceof Element` is false even though it is an element.
+    // Measured: an iframe's button was silently skipped for exactly this reason.
+    const isSlot = root.nodeType === 1 && root.tagName === 'SLOT';
+    if (isSlot) {
+      const assigned = root.assignedNodes({ flatten: true });
+      children.push(...(assigned.length ? assigned : [...root.children]));
+    } else {
+      children.push(...root.children);
+    }
+
+    for (const child of children) {
+      if (child.nodeType !== 1 || child.id === '__agent_shell_overlay') continue;
+      diag.totalNodes += 1;
+      diag.reached = diag.totalNodes;
+
+      if (child.getAttribute && child.getAttribute('aria-hidden') === 'true') {
+        diag.skipped.ariaHidden += 1;
+      }
+      const vis = visible(child);
+      if (vis.visible) diag.visibleNodes += 1;
+      else diag.skipped[vis.reason] = (diag.skipped[vis.reason] ?? 0) + 1;
+
+      const role = roleOf(child);
+      const isInteractive =
+        INTERACTIVE.has(child.tagName.toLowerCase()) ||
+        ROLES.has(role) ||
+        child.hasAttribute?.('onclick') ||
+        child.getAttribute?.('tabindex') === '0';
+
+      // An element with no box, or one CSS hides, cannot be clicked: a ref for it
+      // sends the agent to (0,0). Measured on a real page: 14 refs reporting
+      // 0x0 at (0,0), all of them the collapsed sidebar's buttons. They still go
+      // in the outline — the agent should know they exist — but without a ref, and
+      // flagged, so a click is impossible rather than wrong.
+      const clickable = vis.visible && !(child.getAttribute?.('aria-disabled') === 'true');
+      if (isInteractive) {
+        diag.interactive += 1;
+        if (!clickable) diag.skipped.notClickable = (diag.skipped.notClickable ?? 0) + 1;
+        if (clickable) interactiveEls.push(child);
+        const ref = clickable ? assignRef(child) : null;
+        const facts = formFacts(child);
+        const item = {
+          ref,
+          role,
+          name: accessibleName(child),
+          tag: child.tagName.toLowerCase(),
+          box: boxOf(child),
+          hidden: !vis.visible,
+          disabled: Boolean(child.disabled || child.getAttribute?.('aria-disabled') === 'true'),
+        };
+        if (facts) item.form = facts;
+        if (child.tagName === 'A') item.href = truncate(child.getAttribute('href'), 200);
+        outline.push(item);
+      } else if (
+        ['heading', 'text', 'listitem', 'cell', 'blockquote', 'code', 'img'].includes(role) &&
+        vis.visible &&
+        emitsText(child)
+      ) {
+        const text = accessibleName(child);
+        if (text) {
+          textCandidates.push({
+            ref: null,
+            role,
+            name: text,
+            tag: child.tagName.toLowerCase(),
+            box: boxOf(child),
+            hidden: false,
+            el: child,
+            order: outline.length,
+          });
+        }
+      }
+
+      // Same-origin iframes are walked as part of this frame, with their offset
+      // folded into every box. Cross-origin frames are counted and skipped.
+      if (child.tagName === 'IFRAME' || child.tagName === 'FRAME') {
+        diag.sameOriginFrames += 1;
+        walkFrame(child, depth);
+      }
+
+      // Open shadow root
+      if (child.shadowRoot) {
+        diag.shadowRoots.open += 1;
+        walk(child.shadowRoot, depth + 1);
+      } else if (child.tagName.includes('-') || child.getAttribute?.('data-shadow')) {
+        // Closed shadow root: the page cannot see it, the extension can.
+        let closed = null;
+        try {
+          closed = chrome.dom?.openOrClosedShadowRoot?.(child) ?? null;
+        } catch {
+          closed = null;
+        }
+        if (closed) {
+          diag.shadowRoots.closed += 1;
+          walk(closed, depth + 1);
+        } else {
+          diag.shadowRoots.unreadable += 1;
+          diag.skipped.shadowClosed += 1;
+        }
+      }
+
+      walk(child, depth + 1);
+    }
+  }
+
+  try {
+    walk(document.body ?? document.documentElement, 0);
+  } catch (err) {
+    // A walker that fails must say so; an empty outline would be indistinguishable
+    // from an empty page, which is exactly bug B3.
+    throw new Error(`walker failed: ${err && err.message ? err.message : String(err)}`);
+  }
+
+  // Suppress text rows whose text belongs to an interactive descendant: the
+  // container is a wrapper, not content. Computed once, from the interactive set,
+  // by marking every ancestor of every interactive node.
+  const containsInteractive = new Set();
+  for (const el of interactiveEls) {
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      containsInteractive.add(p);
+    }
+  }
+  let suppressedTextRows = 0;
+  const keptText = [];
+  for (const row of textCandidates) {
+    if (containsInteractive.has(row.el)) {
+      suppressedTextRows += 1;
+      continue;
+    }
+    delete row.el;
+    delete row.order;
+    keptText.push(row);
+  }
+  outline.push(...keptText);
+  diag.suppressedTextRows = suppressedTextRows;
+  diag.shown = outline.length;
+  // `reached` is the number of DOM nodes the walk entered. A page that was cut
+  // short shows `truncated: true`; `reached` is then a lower bound on what exists,
+  // which is honest about the fact that we stopped before counting everything.
+  diag.ms = +(performance.now() - started).toFixed(1);
+  return {
+    documentId,
+    origin,
+    url: location.href,
+    title: document.title,
+    outline,
+    diagnostics: diag,
+    interactiveCount: diag.interactive,
+  };
+}
+
+/**
+ * Resolve a ref to its element's box, or report it stale.
+ * Self-contained for the same reason as snapshotPage.
+ */
+export function resolveRef({ ref, documentId = '' } = {}) {
+  const store = globalThis.__agentShellRefs;
+  if (!store || !store.byRef) return { stale: true, reason: 'no-snapshot' };
+  if (documentId && store.documentId !== documentId) {
+    return { stale: true, reason: 'document-changed', documentId: store.documentId };
+  }
+  const held = store.byRef.get(ref);
+  const el = held?.deref?.();
+  if (!el) return { stale: true, reason: 'collected' };
+  if (!el.isConnected) return { stale: true, reason: 'detached' };
+
+  /**
+   * Offset of the element's frame relative to the top frame, summed through every
+   * frame element in the chain. An element 2 iframes deep needs both offsets, and
+   * a nested frame is exactly where a single-offset shortcut would be wrong.
+   */
+  function offsetToTop(node) {
+    let x = 0;
+    let y = 0;
+    let win = node.ownerDocument?.defaultView;
+    while (win && win !== window) {
+      let frameEl = null;
+      try {
+        frameEl = win.frameElement;
+      } catch {
+        frameEl = null; // cross-origin ancestor: cannot compute, report below
+      }
+      if (!frameEl) return null;
+      const fr = frameEl.getBoundingClientRect();
+      // Do not descend into the parent document's own scroll: getBoundingClientRect
+      // of the frameElement is already in its document's viewport coordinates, and
+      // adding up the chain reaches the top viewport, which is what CDP wants.
+      x += fr.x + frameEl.clientLeft;
+      y += fr.y + frameEl.clientTop;
+      win = frameEl.ownerDocument?.defaultView;
+    }
+    return { x, y };
+  }
+
+  const frameOffset = offsetToTop(el);
+  if (frameOffset === null) {
+    return { stale: true, reason: 'cross-origin-frame' };
+  }
+
+  let r = el.getBoundingClientRect();
+  if (r.width === 0 && r.height === 0) return { stale: true, reason: 'no-box' };
+
+  // Scroll the element into view if it is not fully inside the viewport.
+  //
+  // Input.dispatchMouseEvent takes viewport coordinates, so a click at the centre
+  // of an element below the fold lands on nothing — and it lands on nothing
+  // *silently*, which is worse: the tool reports success. Measured headless (where
+  // the window is small) as fields at y=531 in a 413px viewport with
+  // elementFromPoint() returning null. Scrolling here keeps the contract "click
+  // the element at this ref" true regardless of where the page happens to be
+  // scrolled to.
+  // "Outside" has to be judged against the viewport the rect was measured in —
+  // the element's own frame. Comparing an iframe-local rect against the top
+  // window's height is a category error, and it made a button 30 px inside a
+  // 140 px-tall frame look like it was off-screen.
+  const ownWindow = el.ownerDocument?.defaultView ?? window;
+  let scrolled = false;
+  const outside =
+    r.top < 0 ||
+    r.left < 0 ||
+    r.bottom > ownWindow.innerHeight ||
+    r.right > ownWindow.innerWidth;
+  if (outside) {
+    try {
+      el.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+      // An iframe cannot scroll itself into view: each ancestor frame element has
+      // to be scrolled too, innermost outwards, or an element that is visible
+      // inside its frame still sits below the top page's viewport.
+      let win = el.ownerDocument?.defaultView;
+      while (win && win !== window) {
+        const frameEl = win.frameElement;
+        if (!frameEl) break;
+        frameEl.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        win = frameEl.ownerDocument?.defaultView;
+      }
+      r = el.getBoundingClientRect();
+      scrolled = true;
+    } catch {
+      /* best effort: an element in a scroller that refuses to move is reported below */
+    }
+  }
+  if (r.width === 0 && r.height === 0) return { stale: true, reason: 'no-box' };
+
+  let webkitTextSecurity = null;
+  let fontFamily = null;
+  try {
+    const cs = getComputedStyle(el);
+    webkitTextSecurity = cs.getPropertyValue('-webkit-text-security') || null;
+    fontFamily = cs.fontFamily || null;
+  } catch {
+    /* ignore */
+  }
+
+  // Everything below is in top-frame viewport coordinates, so inViewport is judged
+  // against the top frame's viewport — which is what a click will use.
+  const toTop = (v) => +(v + frameOffset.x).toFixed(2);
+  const toTopY = (v) => +(v + frameOffset.y).toFixed(2);
+  const topX = toTop(r.x);
+  const topY = toTopY(r.y);
+
+  // Click the part of the element a person could actually click.
+  //
+  // A geometric centre is wrong when the element is taller than the space left in
+  // the viewport, or when its scroll container is already at its end so the element
+  // stays half-clipped. Measured on a real page: the button sat at y=557.5 in a 557
+  // px viewport, its centre at y=568 was below the fold, and the click landed on
+  // nothing while the tool reported success. Clamping to the visible intersection
+  // makes the click land on the element that was asked for.
+  const visLeft = Math.max(0, topX);
+  const visTop = Math.max(0, topY);
+  const visRight = Math.min(window.innerWidth, topX + r.width);
+  const visBottom = Math.min(window.innerHeight, topY + r.height);
+  const visibleW = visRight - visLeft;
+  const visibleH = visBottom - visTop;
+  const hasVisibleArea = visibleW >= 1 && visibleH >= 1;
+  const stillOutside = !hasVisibleArea;
+
+  return {
+    stale: false,
+    ref,
+    scrolled,
+    // Reported so the caller can refuse instead of clicking blind: a click at a
+    // coordinate outside the viewport does nothing and would otherwise look like
+    // success.
+    inViewport: !stillOutside,
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('role') || el.tagName.toLowerCase(),
+    name: (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    box: {
+      x: topX,
+      y: topY,
+      w: +r.width.toFixed(2),
+      h: +r.height.toFixed(2),
+    },
+    center: hasVisibleArea
+      ? { x: +(visLeft + visibleW / 2).toFixed(2), y: +(visTop + visibleH / 2).toFixed(2) }
+      : { x: toTop(r.x + r.width / 2), y: toTopY(r.y + r.height / 2) },
+    visibleArea: { w: +Math.max(0, visibleW).toFixed(2), h: +Math.max(0, visibleH).toFixed(2) },
+    form: {
+      tag: el.tagName.toLowerCase(),
+      type: el.getAttribute?.('type'),
+      autocomplete: el.getAttribute?.('autocomplete'),
+      name: el.getAttribute?.('name'),
+      id: el.id || null,
+      placeholder: el.getAttribute?.('placeholder'),
+      ariaLabel: el.getAttribute?.('aria-label'),
+      inputMode: el.getAttribute?.('inputmode'),
+      contentEditable: Boolean(el.isContentEditable),
+      webkitTextSecurity,
+      fontFamily,
+      hasValue: typeof el.value === 'string' && el.value.length > 0,
+    },
+    // The offset that was added, so a caller can explain a surprising coordinate.
+    frameOffset,
+  };
+}
+
+/** Invalidate every ref for this document (called on navigation). */
+export function invalidateRefs() {
+  const store = globalThis.__agentShellRefs;
+  if (!store) return { cleared: 0 };
+  const count = store.byRef?.size ?? 0;
+  store.documentId = null;
+  store.byRef = new Map();
+  store.byEl = new WeakMap();
+  store.seenRefs = new Set();
+  store.counter = 0;
+  return { cleared: count };
+}
+
+/**
+ * Scroll and then report what actually moved.
+ *
+ * The bug this replaces: page_scroll returned ok:true while the page had not moved
+ * a single pixel. `Input.dispatchMouseEvent` wheel events land on the element under
+ * the pointer, and a page whose scroll container is a nested div ignores a wheel
+ * aimed at the document. Measured on a real SPA: composer stayed at y=677 before
+ * and after a 600 px wheel, and the tool said it succeeded.
+ *
+ * So: dispatch the wheel, then read scroll positions before and after, and answer
+ * with evidence. If nothing moved, say so and try the nearest scrollable ancestor
+ * of the point once. Never claim a scroll that did not happen.
+ */
+/**
+ * Scroll, measured honestly.
+ *
+ * Two injections, because there is no honest single-injection version: the CDP wheel
+ * is dispatched by the caller between them, so "before" has to be captured before
+ * that dispatch. An earlier version dispatched the wheel inside this function and
+ * then couldn't tell whether the movement came from the wheel or from its own
+ * programmatic fallback — and reported `scrolled: true` for either.
+ *
+ *   scrollSnapshot()  → a token the caller passes back
+ *   scrollApply(...)  → what actually moved, and by which mechanism
+ */
+
+/**
+ * Capture scroll positions.
+ *
+ * Self-contained, like every injected function: executeScript serialises the
+ * function and drops module scope, so a helper call throws "scrollState is not
+ * defined" inside the page. That surfaced one layer up as
+ * `verification-unavailable` — the tool reporting that it could not check, on every
+ * page.
+ */
+export function scrollSnapshot() {
+  // Keyed by a stable path, not by an index into a filtered list: the filtered set
+  // changes between reads, and an index-keyed comparison reported movement that had
+  // not happened.
+  const pathOf = (el) => {
+    const parts = [];
+    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+      parts.unshift([...n.parentElement?.children ?? []].indexOf(n));
+    }
+    return parts.join('.');
+  };
+  const scrollers = [...document.querySelectorAll('*')]
+    .filter((el) => el.scrollHeight > el.clientHeight + 4 || el.scrollWidth > el.clientWidth + 4)
+    .slice(0, 60)
+    .map((el) => ({ p: pathOf(el), top: Math.round(el.scrollTop), left: Math.round(el.scrollLeft) }));
+  return { docTop: Math.round(window.scrollY), docLeft: Math.round(window.scrollX), scrollers };
+}
+
+export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {}) {
+  // Self-contained: `snap` is defined here rather than called from module scope,
+  // because executeScript serialises this function and drops everything outside it.
+  const snap = () => {
+    const pathOf = (el) => {
+      const parts = [];
+      for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
+        parts.unshift([...n.parentElement?.children ?? []].indexOf(n));
+      }
+      return parts.join('.');
+    };
+    const scrollers = [...document.querySelectorAll('*')]
+      .filter((el) => el.scrollHeight > el.clientHeight + 4 || el.scrollWidth > el.clientWidth + 4)
+      .slice(0, 60)
+      .map((el) => ({ p: pathOf(el), top: Math.round(el.scrollTop), left: Math.round(el.scrollLeft) }));
+    return { docTop: Math.round(window.scrollY), docLeft: Math.round(window.scrollX), scrollers };
+  };
+
+  const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
+
+  const requestedMagnitude = Math.max(Math.abs(deltaY), Math.abs(deltaX), 1);
+  // A scroll only counts if a person would see it. Measured: a 500 px wheel moved a
+  // real page by 8 px because a handler had consumed the rest — true, and useless to
+  // report as success.
+  //
+  // 20 px, flat — not a proportion of the request. A proportion punishes an honest
+  // partial scroll: a page with 100 px left that gives you 100 of the 400 you asked
+  // for did move, visibly, and must not be reported as "did not scroll".
+  const minimum = Math.min(20, requestedMagnitude);
+  const meaningful = (dx, dy) => Math.abs(dy) >= minimum || Math.abs(dx) >= minimum;
+
+  const compare = (from, to) => {
+    const dx = to.docLeft - from.docLeft;
+    const dy = to.docTop - from.docTop;
+    if ((dx !== 0 || dy !== 0) && meaningful(dx, dy)) return { by: { x: dx, y: dy }, where: 'document' };
+    for (const entry of from.scrollers) {
+      const now = to.scrollers.find((s2) => s2.p === entry.p);
+      if (!now) continue;
+      const ex = now.left - entry.left;
+      const ey = now.top - entry.top;
+      if ((ex !== 0 || ey !== 0) && meaningful(ex, ey)) return { by: { x: ex, y: ey }, where: 'element' };
+    }
+    return null;
+  };
+
+  await frame();
+  const baseline = before ?? snap();
+
+  // 1. What did the wheel the caller dispatched actually achieve?
+  const afterWheel = snap();
+  const fromWheel = compare(baseline, afterWheel);
+  if (fromWheel) {
+    return { scrolled: true, via: 'wheel', ...fromWheel, requested: { deltaX, deltaY }, minimumMeaningfulPx: +minimum.toFixed(1) };
+  }
+
+  // 2. Nothing visible from the wheel. Try the nearest scrollable ancestor, then the
+  //    window, and say plainly that this was not a wheel.
+  let target = null;
+  try {
+    target = document.elementFromPoint(x, y);
+  } catch {
+    target = null;
+  }
+  let scroller = null;
+  for (let node = target; node && node !== document.body; node = node.parentElement) {
+    const cs = getComputedStyle(node);
+    if (/(auto|scroll|overlay)/.test(`${cs.overflowY}${cs.overflowX}`) &&
+        (node.scrollHeight > node.clientHeight + 4 || node.scrollWidth > node.clientWidth + 4)) {
+      scroller = node;
+      break;
+    }
+  }
+
+  // Two different situations, and they must not be conflated:
+  //
+  //   - a scrollable container was found: act on it, and only on it. Scrolling the
+  //     document because that container is at its end moves something the caller did
+  //     not point at, and it once made this report success at the end of a container.
+  //   - nothing scrollable was found: the document is the only candidate there is.
+  const fallbacks = scroller ? [scroller] : [window];
+
+  for (const el of fallbacks) {
+    if (el === window) window.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+    else el.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
+    await frame();
+    const got = compare(afterWheel, snap());
+    if (got) {
+      return {
+        scrolled: true,
+        via: 'programmatic',
+        ...got,
+        scrollerTag: el === window ? 'window' : el.tagName.toLowerCase(),
+        requested: { deltaX, deltaY },
+        minimumMeaningfulPx: +minimum.toFixed(1),
+      };
+    }
+  }
+
+  // 3. Nothing moved enough to count. Say so, and say why.
+  const final = snap();
+  const creep = { x: final.docLeft - baseline.docLeft, y: final.docTop - baseline.docTop };
+  const crept = creep.x !== 0 || creep.y !== 0;
+  return {
+    scrolled: false,
+    by: crept ? creep : { x: 0, y: 0 },
+    where: null,
+    reason: crept ? 'movement-too-small' : 'page-did-not-move',
+    minimumMeaningfulPx: +minimum.toFixed(1),
+    requested: { deltaX, deltaY },
+    hint: crept
+      ? 'The page moved less than a person would notice; it may already be at the end.'
+      : 'Nothing moved. The page may already be at the end, or it scrolls a container this point is not inside.',
+  };
+}
+
+/**
+ * Where a coordinate actually lands.
+ *
+ * Used by the overlay path so the cursor cannot sit somewhere no element exists.
+ * Returns null when the point is outside the viewport or over nothing.
+ */
+export function hitTest({ x, y }) {
+  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) {
+    return { hit: false, reason: 'outside-viewport' };
+  }
+  const el = document.elementFromPoint(x, y);
+  if (!el) return { hit: false, reason: 'nothing-at-point' };
+  const box = el.getBoundingClientRect();
+  return {
+    hit: true,
+    tag: el.tagName.toLowerCase(),
+    id: el.id || null,
+    name: (el.getAttribute?.('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    box: { x: +box.x.toFixed(1), y: +box.y.toFixed(1), w: +box.width.toFixed(1), h: +box.height.toFixed(1) },
+  };
+}

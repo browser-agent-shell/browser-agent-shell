@@ -1,0 +1,599 @@
+/* Side panel. Flat surfaces, hairline dividers, one colour per meaning.
+ *
+ * The rules here that are decisions rather than taste:
+ *
+ *   - No gradients. In a monitoring UI a gradient reads as marketing and makes the
+ *     surface look like a chart; flat colour keeps the only saturated things on
+ *     screen being the state dot and the two buttons that control the agent.
+ *   - No emoji. Every mark in the log and in the plan is an inline SVG created in
+ *     panel.js, so it inherits currentColor, scales with the text, and cannot be
+ *     swapped for another vendor's glyph.
+ *   - Machine strings (origins, tab ids, timestamps) are monospace, because people
+ *     compare them character by character.
+ *   - Colour carries exactly one meaning: whale blue is the agent working, amber is
+ *     your turn, grey is stopped, red is gone. Nothing decorative is coloured.
+ */
+
+:root {
+  color-scheme: light dark;
+
+  --whale: #0c5c8c;
+  --whale-deep: #063654;
+  --amber: #b45309;
+  --grey: #6b7280;
+  --red: #b91c1c;
+  --green: light-dark(#15803d, #4ade80);
+
+  --ink: light-dark(#0b1f2a, #e8eef3);
+  --muted: light-dark(#5a6b78, #93a3b0);
+  --faint: light-dark(#8c9aa6, #7b8a97);
+
+  --surface: light-dark(#ffffff, #171a1d);
+  --line: light-dark(#e4e9ed, #262b30);
+  --line-soft: light-dark(#eef2f4, #202429);
+
+  --amber-line: light-dark(#e8cfae, #4a3a22);
+  --amber-wash: light-dark(#fdf7ee, #241c10);
+  --amber-ink: light-dark(#6d4413, #f0d7b4);
+  --red-line: light-dark(#e6c4c4, #4a2a2a);
+  --red-wash: light-dark(#b91c1c0d, #b91c1c22);
+  --whale-line: light-dark(#bcd2e0, #2a4658);
+  --red-ink: light-dark(#8f1616, #f0a4a4);
+
+  --radius: 8px;
+  --radius-sm: 6px;
+  --tap: 32px;
+  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  --focus-ring: 0 0 0 2px var(--surface), 0 0 0 4px var(--whale);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-width: 300px;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, system-ui, "Segoe UI", sans-serif;
+  color: var(--ink);
+  background: var(--surface);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* header */
+
+.bar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+/* The dot is the primary state signal, so it gets a flat halo in its own colour:
+ * a ring drawn with box-shadow spread, not a glow. */
+.dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--grey);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dot[data-state="running"] {
+  background: var(--whale);
+  box-shadow: 0 0 0 3px light-dark(#0c5c8c1f, #0c5c8c33);
+}
+
+/* Connected but doing nothing. Grey, not whale blue: the blue dot means "the agent
+ * is on a tab right now", and using it for idle made every idle panel look busy. */
+.dot[data-state="idle"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--faint);
+}
+
+.dot[data-state="confirm"] {
+  background: var(--amber);
+  box-shadow: 0 0 0 3px light-dark(#b453091f, #b4530933);
+}
+
+.dot[data-state="paused"] {
+  background: var(--grey);
+  box-shadow: 0 0 0 3px light-dark(#6b72801f, #6b728033);
+}
+
+.dot[data-state="disconnected"] {
+  background: var(--red);
+  box-shadow: 0 0 0 3px light-dark(#b91c1c1f, #b91c1c33);
+}
+
+/* Two lines, never cut mid-sentence. The old rule set nowrap plus an ellipsis, so
+ * "Paused (agent still conne..." hid the half of the sentence that carried the
+ * meaning. */
+.status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 550;
+  line-height: 1.32;
+  overflow-wrap: anywhere;
+}
+
+.spacer {
+  display: none;
+}
+
+/* buttons */
+
+.btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: var(--tap);
+  padding: 0 11px;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, transform 0.06s ease;
+}
+
+.btn:hover {
+  border-color: var(--faint);
+}
+
+.btn:active {
+  transform: translateY(0.5px);
+}
+
+.btn:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.btn[disabled] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Pause is the ordinary outcome of the agent being in the way, so it stays quiet.
+ * Stop is the one that ends the session and gets the border that says so. */
+.btn-pause {
+  color: var(--whale);
+  border-color: var(--whale-line);
+}
+
+.btn-pause:hover {
+  background: var(--whale-wash);
+  border-color: var(--whale);
+}
+
+.btn-stop {
+  color: var(--red);
+  border-color: var(--red-line);
+}
+
+.btn-stop:hover {
+  background: var(--red-wash);
+  border-color: var(--red);
+}
+
+.btn-mini {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.btn-mini:hover {
+  color: var(--ink);
+}
+
+.btn-allow {
+  color: light-dark(#ffffff, #0b1f2a);
+  background: var(--whale);
+  border-color: var(--whale);
+}
+
+.btn-allow:hover {
+  background: var(--whale-deep);
+  border-color: var(--whale-deep);
+}
+
+.btn-deny {
+  color: var(--muted);
+}
+
+.btn svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke-width: 2;
+}
+
+/* target */
+
+.target {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.row {
+  display: grid;
+  grid-template-columns: 58px 1fr auto;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.row + .row {
+  margin-top: 3px;
+}
+
+.key {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.value {
+  min-width: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+/* The tab id is the same string the agent and the audit log use, so it is
+ * monospace and set apart instead of buried in a sentence. */
+.value .tab-id {
+  display: block;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
+#group {
+  grid-column: 2 / -1;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+/* confirmation: the one element that earns a colour wash, because it asks the
+ * person to do something and must not look like another status row. */
+
+.confirm {
+  margin: 10px 12px;
+  padding: 10px 11px;
+  border: 1px solid var(--amber-line);
+  border-radius: var(--radius);
+  background: var(--amber-wash);
+}
+
+.confirm p {
+  margin: 0 0 9px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--amber-ink);
+}
+
+.confirm-actions {
+  display: flex;
+  gap: 7px;
+}
+
+.confirm-actions .btn {
+  height: 28px;
+  font-size: 12px;
+}
+
+/* sections */
+
+.section {
+  padding: 11px 12px 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.section h2 {
+  margin: 0 0 7px;
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--ink);
+}
+
+.empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--faint);
+}
+
+.note {
+  margin: 7px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+
+/* plan */
+
+.plan {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.plan li {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 3px 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.plan li svg {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-top: 2px;
+  stroke-width: 2.2;
+}
+
+.plan li[data-status="active"] {
+  color: var(--ink);
+}
+
+.plan li[data-status="active"] svg {
+  color: var(--whale);
+}
+
+.plan li[data-status="done"] svg {
+  color: var(--green);
+}
+
+.plan li[data-status="skipped"] {
+  color: var(--faint);
+  text-decoration: line-through;
+}
+
+/* action log */
+
+.log {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.log td {
+  padding: 4px 0;
+  vertical-align: top;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.log tr:last-child td {
+  border-bottom: 0;
+}
+
+.log .mark {
+  width: 18px;
+  padding-right: 4px;
+}
+
+.log .mark svg {
+  width: 13px;
+  height: 13px;
+  margin-top: 1.5px;
+  stroke-width: 2.2;
+}
+
+.log .what {
+  width: 100%;
+  padding-right: 10px;
+  overflow-wrap: anywhere;
+}
+
+/* A failure has to read as one. Colouring the 13px glyph alone lets the eye skip
+ * it while scanning, so the words are coloured too. */
+.log tr[data-outcome="ok"] .mark svg {
+  color: var(--green);
+}
+
+.log tr[data-outcome="refused"] .mark svg,
+.log tr[data-outcome="refused"] .what {
+  color: var(--red-ink);
+}
+
+.log tr[data-outcome="aborted"] .mark svg {
+  color: var(--amber);
+}
+
+.log tr[data-outcome="error"] .mark svg {
+  color: var(--amber);
+}
+
+.log .when {
+  width: 1%;
+  padding-left: 8px;
+  white-space: nowrap;
+  text-align: right;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+/* policy */
+
+.opt {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.opt input {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin: 1px 0 0;
+  accent-color: var(--whale);
+}
+
+.opt input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: 3px;
+}
+
+/* sites */
+
+.sites {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.sites li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 0;
+  font-size: 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.sites li:last-child {
+  border-bottom: 0;
+}
+
+.origin {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.scope {
+  flex: none;
+  padding: 1px 7px;
+  font-size: 11px;
+  color: var(--faint);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.forget {
+  flex: none;
+  height: 24px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+
+.forget:hover {
+  color: var(--red);
+  background: var(--red-wash);
+  border-color: var(--red-line);
+}
+
+.forget:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.grant-request {
+  align-items: flex-start;
+  flex-wrap: wrap;
+  padding: 8px 0 2px;
+  margin-top: 2px;
+  border-bottom: 0;
+}
+
+.grant-request .btn-allow {
+  height: 26px;
+  font-size: 11.5px;
+}
+
+/* support */
+
+.support-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+/* The anchor is styled as a button so the two ways to help read as one pair, not a
+ * link next to a widget. */
+.support-row .btn-mini {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  color: var(--ink);
+  text-decoration: none;
+  border: 1px solid var(--line);
+}
+
+/* A quiet pill: no fill, a hairline, and the icon carries the meaning. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+
+.chip:hover {
+  color: var(--ink);
+  border-color: var(--faint);
+}
+
+.chip:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.chip svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* footer */
+
+.foot {
+  padding: 10px 12px 16px;
+  font-size: 10.5px;
+  color: var(--faint);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
