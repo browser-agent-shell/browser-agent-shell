@@ -124,9 +124,12 @@ was the wheel or a programmatic fallback that did the work.
 
 ### Report to the person
 
-`update_plan` puts the agent's steps in the panel, with `done`, `active`,
-`skipped` and `pending` states. The person watches the plan and the action log in
-the side panel. The agent is not a chat window, and the panel has no chat box.
+| Tool | Notes |
+| --- | --- |
+| `update_plan` | The agent's steps in the panel, with `done`, `active`, `skipped` and `pending` states |
+
+The person watches the plan and the action log in the side panel. The agent is not
+a chat window, and the panel has no chat box.
 
 ---
 

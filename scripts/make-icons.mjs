@@ -7,8 +7,13 @@
 // light and a dark strip (the toolbar has both), so the failure is visible before it
 // ships instead of after.
 //
-//   node scripts/make-icons.mjs <source.png>          # writes extension/media/*
-//   node scripts/make-icons.mjs <source.png> --check   # only report, write nothing
+//   node scripts/make-icons.mjs <source.png>                  # writes extension/media/*
+//   node scripts/make-icons.mjs <source.png> --check          # only report, write nothing
+//   node scripts/make-icons.mjs <source.svg> --small=<svg>    # optical sizing
+//
+// `--small` renders 16 and 32 from a separate, sparser drawing. A wheel with eight
+// spokes is the right shape at 128 and an unreadable blob at 16; icon sets solve
+// this with two drawings rather than one scaled, and so does this.
 
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -32,6 +37,22 @@ function requireTool(name) {
 /** Trim a uniform border so a generated image with padding is not double-padded. */
 function trim(source, target) {
   execFileSync('magick', [source, '-trim', '+repage', target]);
+}
+
+/**
+ * Put breathing room back around a trimmed drawing.
+ *
+ * Trim removes every pixel of padding, which leaves the shape touching the canvas
+ * edge. In a toolbar that reads as a cropped image rather than an icon, and Chrome
+ * draws its own selection chrome right against it. Percentage border so the margin
+ * scales with the drawing rather than with the output size.
+ */
+function pad(source, percent, target) {
+  if (!percent) {
+    fs.copyFileSync(source, target);
+    return;
+  }
+  execFileSync('magick', [source, '-bordercolor', 'none', '-border', `${percent}%`, target]);
 }
 
 function square(source, size, target) {
@@ -76,6 +97,8 @@ function analyse(file) {
 
 function main() {
   const args = process.argv.slice(2);
+  const smallArg = args.find((a) => a.startsWith('--small='));
+  const smallSource = smallArg ? smallArg.slice('--small='.length) : null;
   const source = args.find((a) => !a.startsWith('--'));
   const checkOnly = args.includes('--check');
 
@@ -85,6 +108,10 @@ function main() {
   }
   if (!fs.existsSync(source)) {
     console.error(`no such file: ${source}`);
+    process.exit(2);
+  }
+  if (smallSource && !fs.existsSync(smallSource)) {
+    console.error(`no such file: ${smallSource}`);
     process.exit(2);
   }
   for (const tool of ['magick']) {
@@ -111,6 +138,26 @@ function main() {
   }
   trim(raster, trimmed);
 
+  // Vector sources get a margin by default; a raster an artist exported is assumed
+  // to already have the padding it wants.
+  const padArg = args.find((a) => a.startsWith('--pad='));
+  const padPercent = padArg ? Number(padArg.slice('--pad='.length)) : (source.toLowerCase().endsWith('.svg') ? 7 : 0);
+
+  const padded = path.join(work, 'padded.png');
+  pad(trimmed, padPercent, padded);
+  const fullSource = padded;
+
+  // The small drawing, for the sizes where the full one loses its shape.
+  let smallSourceImage = fullSource;
+  if (smallSource) {
+    const smallRaster = path.join(work, 'small-1024.png');
+    execFileSync('rsvg-convert', ['-w', '1024', '-h', '1024', smallSource, '-o', smallRaster]);
+    const smallTrimmed = path.join(work, 'small-trimmed.png');
+    trim(smallRaster, smallTrimmed);
+    smallSourceImage = path.join(work, 'small-padded.png');
+    pad(smallTrimmed, padPercent, smallSourceImage);
+  }
+
   const report = { source, sizes: {}, checks: [] };
   fs.mkdirSync(MEDIA, { recursive: true });
 
@@ -118,7 +165,33 @@ function main() {
     // Always render into the work directory; copy to media only when shipping.
     // The contact sheet is built from these renders, so they must exist either way.
     const rendered = path.join(work, `icon${size}.png`);
-    square(trimmed, size, rendered);
+    const useSmall = smallSource && size <= 32;
+
+    // A vector source is rendered at the target size, not downscaled from 1024.
+    // Downscaling averages 64 source pixels into one and turns a 1 px stroke into
+    // grey mush; rsvg drawing at 16 px keeps the strokes the weight the designer
+    // asked for. Padding is applied by drawing slightly smaller and centring.
+    const vector = useSmall ? smallSource : source.toLowerCase().endsWith('.svg') ? source : null;
+    if (vector) {
+      const inner = Math.max(1, Math.round(size * (1 - (padPercent / 100) * 2)));
+      const raw = path.join(work, `raw${size}.png`);
+      execFileSync('rsvg-convert', ['-w', String(inner), '-h', String(inner), vector, '-o', raw]);
+      execFileSync('magick', [
+        raw,
+        '-background', 'none',
+        '-gravity', 'center',
+        '-extent', `${size}x${size}`,
+        rendered,
+      ]);
+      if (!checkOnly) fs.copyFileSync(rendered, path.join(MEDIA, `icon${size}.png`));
+      report.sizes[size] = {
+        path: checkOnly ? '(not written)' : path.relative(ROOT, path.join(MEDIA, `icon${size}.png`)),
+        bytes: fs.statSync(rendered).size,
+      };
+      continue;
+    }
+
+    square(useSmall ? smallSourceImage : fullSource, size, rendered);
     if (!checkOnly) fs.copyFileSync(rendered, path.join(MEDIA, `icon${size}.png`));
     report.sizes[size] = {
       path: checkOnly ? '(not written)' : path.relative(ROOT, path.join(MEDIA, `icon${size}.png`)),

@@ -264,3 +264,74 @@ test('G-PanelStyle: the product is named Chrome Agent Shell wherever a person se
 
   console.log('G-PanelStyle name:', JSON.stringify({ manifestName, panel: await panel.title() }));
 });
+
+test('G-PanelStyle: the icon set ships at every size, in one colour, legible at 16', async (t) => {
+  // Chrome picks the size it needs from the manifest's four entries. A missing or
+  // mismatched file is a blank square in the toolbar, which nothing else catches:
+  // the extension still loads and every gate still passes.
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_PATH, 'manifest.json'), 'utf8'));
+  const declared = manifest.icons ?? {};
+
+  for (const size of ['16', '32', '48', '128']) {
+    const rel = declared[size];
+    assert.ok(rel, `manifest declares no icon for ${size}`);
+    const file = path.join(EXT_PATH, rel);
+    assert.ok(fs.existsSync(file), `manifest points at a missing file: ${rel}`);
+
+    // The declared size has to be the real size. A 128 drawn into a 16 slot shows
+    // as a blur, and Chrome will not say so.
+    const { execFileSync } = await import('node:child_process');
+    const dims = execFileSync('magick', ['identify', '-format', '%wx%h', file], { encoding: 'utf8' }).trim();
+    assert.equal(dims, `${size}x${size}`, `${rel} is ${dims}, manifest says ${size}`);
+  }
+
+  // One colour across the set, read from the pixels rather than matched against a
+  // list. A whitelist would report "other" for any colour a future edit chose and
+  // then compare nothing; this reads the actual stroke colour.
+  const { execFileSync } = await import('node:child_process');
+  const strokeColour = (file) => {
+    // Read every pixel, keep the opaque ones, and take the most frequent colour:
+    // that is the stroke. Matching against a known hex would report "other" for any
+    // colour a future edit picked, and then compare nothing at all.
+    const hist = execFileSync('magick', [file, '-depth', '8', 'txt:-'], { encoding: 'utf8' });
+    const counts = new Map();
+    for (const line of hist.split('\n').slice(1)) {
+      const hex = /#([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?/.exec(line);
+      if (!hex) continue;
+      const alpha = hex[2] ? parseInt(hex[2], 16) : 255;
+      if (alpha < 200) continue; // transparent, or anti-aliasing at the edge
+      const key = `#${hex[1].toUpperCase()}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    return { colour: sorted[0]?.[0] ?? null, pixels: sorted[0]?.[1] ?? 0 };
+  };
+
+  const inks = { 16: strokeColour(path.join(EXT_PATH, declared['16'])), 128: strokeColour(path.join(EXT_PATH, declared['128'])) };
+  assert.ok(inks['16'].colour, 'no opaque stroke colour found at 16 px');
+  assert.ok(inks['128'].colour, 'no opaque stroke colour found at 128 px');
+  assert.equal(
+    inks['16'].colour,
+    inks['128'].colour,
+    `the icon changes colour between sizes: ${inks['16'].colour} vs ${inks['128'].colour}`,
+  );
+
+  // And that colour has to be visible on Chrome's dark toolbar. 3:1 is the floor
+  // for a graphic; the overlay's #0C5C8C reaches only 2.24 there.
+  const lum = (hex) => {
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i + 1, i + 3), 16) / 255);
+    const f = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const contrast = (a, b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+  const colour = inks['128'].colour;
+  const onDark = contrast(colour, '#202124');
+  const onLight = contrast(colour, '#ffffff');
+  assert.ok(onDark >= 3, `icon colour ${colour} is ${onDark.toFixed(2)}:1 on Chrome's dark toolbar, below 3:1`);
+  assert.ok(onLight >= 3, `icon colour ${colour} is ${onLight.toFixed(2)}:1 on a light toolbar, below 3:1`);
+
+  console.log('G-PanelStyle icon:', JSON.stringify({ inks, onDark: +onDark.toFixed(2), onLight: +onLight.toFixed(2) }));
+});

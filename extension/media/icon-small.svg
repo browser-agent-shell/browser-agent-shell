@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  The 16 and 32 px drawing: four spokes, no handles, no hub.
+
+  Measured, not guessed: the eight-spoke helm rendered at 16 px collapses into one
+  solid blue disc, because eight 12 px spokes plus a 24 px hub cannot fit in a
+  16 px square. Four spokes keep four gaps, and the gaps are what makes it read as a
+  wheel rather than a dot.
+
+  Rendered directly at the target size by rsvg, not downscaled from a master: a
+  downscale averages 64 source pixels into one and turns every stroke grey.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <g fill="none" stroke="#2E7DB2" stroke-linecap="round">
+    <circle cx="64" cy="64" r="42" stroke-width="17"/>
+    <circle cx="64" cy="64" r="13" stroke-width="12"/>
+    <g stroke-width="13">
+      <path d="M64 51 L64 12"/><path d="M64 77 L64 116"/>
+      <path d="M51 64 L12 64"/><path d="M77 64 L116 64"/>
+    </g>
+  </g>
+</svg>

@@ -37,8 +37,13 @@ function phaseToolNames() {
 
 /** Backticked tokens in README §6 tables, with `a/b` rows split into both names. */
 function readmeToolTokens() {
-  const start = README.indexOf('## 6. Tool surface');
-  const end = README.indexOf('## 7.');
+  // The section that lists the tools is "What the agent can do". It used to be
+  // numbered 6 and called "Tool surface"; the README was rewritten around behaviour
+  // and the numbering moved, so this finds the section by what it is for rather than
+  // by its number.
+  const start = README.indexOf('## 2. What the agent can do');
+  const end = README.indexOf('## 3. The overlay');
+  if (start < 0 || end < 0) throw new Error('README no longer has the tool tables where this test looks for them');
   const section = README.slice(start, end);
   const tokens = [];
   for (const line of section.split('\n')) {
@@ -103,18 +108,18 @@ test('the tool surface is phase 05 plus the parity plan, and nothing else', () =
   assert.equal(TOOL_NAMES.length, 26, 'phase 05 (13) + 09 (1) + 10 (3) + 12 (6)');
 });
 
-test('README §6 agrees, and group_create is not a separate tool', () => {
+test('the README tool tables agree with the tool list', () => {
   const tokens = readmeToolTokens();
-  for (const name of TOOL_NAMES) {
-    // The README spells the merged manage row `group_create/update`, while phase
-    // 05 names the tool group_update; both describe one tool, checked below.
-    if (name === 'group_update') continue;
-    assert.ok(tokens.includes(name), `README §6 does not list ${name}`);
-  }
-  assert.ok(README.includes('`group_create/update`'), 'README documents the merged group row');
-  assert.ok(tokens.includes('group_create'));
+  const missing = TOOL_NAMES.filter((name) => !tokens.includes(name));
+  assert.deepEqual(missing, [], `README does not list: ${missing.join(', ')}`);
+
+  // The README used to merge creation and editing into one `group_create/update`
+  // row. It now names the tool that exists, and this pins that: there is one tool,
+  // and it is group_update.
   assert.equal(TOOL_NAMES.includes('group_create'), false, 'group_create is not a separate tool');
   assert.equal(TOOL_NAMES.includes('group_update'), true);
+  assert.ok(tokens.includes('group_update'), 'README names group_update');
+  assert.equal(tokens.includes('group_create'), false, 'README does not invent a group_create tool');
 });
 
 test('page_click takes ref XOR {x,y}: both and neither are rejected', () => {
