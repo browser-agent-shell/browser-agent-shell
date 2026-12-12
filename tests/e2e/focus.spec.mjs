@@ -1,4 +1,4 @@
-// G-Focus — a background tab must still accept input, without stealing the screen.
+// G-Focus - a background tab must still accept input, without stealing the screen.
 //
 // Two claims, and the second is the safety one:
 //   1. typing into a background tab reaches the page (focus emulation);
@@ -71,7 +71,7 @@ test('G-Focus: page_type works on a background tab without changing the front ta
   assert.match(typed.out, /value: background text/, 'and the page handled the input event');
   // `document.hasFocus()` in a background tab: measured as false even with
   // Emulation.setFocusEmulationEnabled on this Chrome build. The claim that
-  // matters — input reaching the page — is asserted above by the value itself, so
+  // matters - input reaching the page - is asserted above by the value itself, so
   // this is recorded rather than asserted. If a future build flips it, the value
   // will show up here.
   console.log('G-Focus hasFocus during input:', typed.hadFocus);

@@ -1,4 +1,4 @@
-// G-Click — the overlay must never eat a click.
+// G-Click - the overlay must never eat a click.
 //
 // The overlay covers the whole viewport with a 3px frame and a badge; if any of
 // it captured pointer events the product would break every page it touches. The
@@ -30,7 +30,7 @@ test('G-Click: page counter increases once per agent click with the overlay pres
   assert.equal(state.clicks, 1, 'exactly one click reached the page');
   assert.deepEqual(state.trusted, [true], 'the page saw a trusted click');
 
-  // Click 2: by coordinate, with the cursor sitting at that same point — the
+  // Click 2: by coordinate, with the cursor sitting at that same point - the
   // hardest case for click-through.
   await fx.call('pageClick', { tabId: fx.tabId, x: center.x, y: center.y });
   state = await pageState(fx.page);

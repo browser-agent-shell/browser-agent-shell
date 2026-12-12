@@ -159,7 +159,7 @@ test('no tool has a mode property, and none can drive the overlay or the user\'s
       `${tool.name} must not be able to change how the agent is supervised`,
     );
     // Reading where the cursor is, is not driving it. `page_cursor_position` is
-    // read-only and takes no coordinates, so it cannot move anything — the only
+    // read-only and takes no coordinates, so it cannot move anything - the only
     // thing this rule has to keep true is that no tool can *place* the cursor.
     if (/cursor/i.test(tool.name)) {
       assert.equal(tool.annotations.readOnlyHint, true, `${tool.name} may only read the cursor`);

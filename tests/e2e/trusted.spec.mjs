@@ -1,10 +1,10 @@
-// G-Trusted — agent input must be indistinguishable from a real user's at the
+// G-Trusted - agent input must be indistinguishable from a real user's at the
 // event level, and must never look like a *user* during a drag.
 //
 // Two separate claims, each measured from the page:
 //   1. every event the agent causes has isTrusted === true (CDP does that);
 //   2. while the agent holds the mouse button, every move it emits carries
-//      buttons: 1 — zero buttons: 0 moves. This is what makes buttons: 0 a
+//      buttons: 1 - zero buttons: 0 moves. This is what makes buttons: 0 a
 //      usable "the human took over" signal in the lease (phase 04).
 //
 // It also checks the screenshot clip contract from T01.3.

@@ -1,4 +1,4 @@
-// G-Frame — an iframe must not be a blind spot.
+// G-Frame - an iframe must not be a blind spot.
 //
 // Two things were wrong before this gate existed: the content script ran only in
 // the top frame (so the person's input inside an iframe could not yield the
@@ -206,7 +206,7 @@ test('G-Frame: a nested iframe (two levels) still gets the right coordinate', as
   assert.ok(truth, 'the page can locate the nested element');
   assert.ok(
     Math.abs(deep.box.x - truth.x) < 1.5,
-    `nested walker x ${deep.box.x} vs page x ${truth.x} — a single-offset shortcut fails exactly here`,
+    `nested walker x ${deep.box.x} vs page x ${truth.x} - a single-offset shortcut fails exactly here`,
   );
   assert.ok(Math.abs(deep.box.y - truth.y) < 1.5, `nested walker y ${deep.box.y} vs page y ${truth.y}`);
   assert.ok(Math.abs(deep.box.x + deep.box.w / 2 - truth.cx) < 1.5, 'nested centre x matches');
@@ -277,7 +277,7 @@ test('G-Frame: page_frames reports a real grant per frame, not null', async (t) 
   assert.equal(child.granted, true, 'the child is on the same granted origin');
   assert.equal(child.sameOriginAsTop, true);
 
-  // Forgetting the origin flips every frame to ungranted — the flag tracks reality.
+  // Forgetting the origin flips every frame to ungranted - the flag tracks reality.
   await call('forget', server.origin);
   const after = await call('pageFrames', { tabId });
   assert.ok(

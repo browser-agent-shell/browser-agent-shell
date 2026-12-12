@@ -3,7 +3,7 @@
 // Honest scope, asserted rather than described: Chrome reports every origin as
 // granted because the manifest declares <all_urls> (the debugger needs it), so
 // chrome.permissions.request is a no-op here. What this gate proves is the part
-// the extension controls — an ungranted origin is refused, granting lets it
+// the extension controls - an ungranted origin is refused, granting lets it
 // through, forgetting refuses it again immediately.
 
 import assert from 'node:assert/strict';
@@ -131,6 +131,6 @@ test('G-Grant: grant scope is recorded, and a frame origin is reported separatel
     async (origin) => chrome.permissions.contains({ origins: [`${origin}/*`] }),
     server.origin,
   );
-  assert.equal(chromeGrants, true, 'Chrome already grants the origin through <all_urls> — documented, not hidden');
+  assert.equal(chromeGrants, true, 'Chrome already grants the origin through <all_urls> - documented, not hidden');
   console.log('G-Grant:', JSON.stringify({ frames: frames.frames.length, chromeHostPermission: chromeGrants }));
 });

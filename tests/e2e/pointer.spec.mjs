@@ -1,4 +1,4 @@
-// G-Pointer — raw press/release, hover, and held keys, with none of them left stuck.
+// G-Pointer - raw press/release, hover, and held keys, with none of them left stuck.
 //
 // The dangerous states are the leftovers: a mouse button the agent pressed and
 // never released turns every later click by the person into a drag; a held key
@@ -79,7 +79,7 @@ test('G-Pointer: a press is released before any other action runs, and logged', 
 
   await fx.call('pageMouseDown', { tabId: fx.tabId, x: 300, y: 250 });
   // Deliberately NOT a release: an unrelated action follows. Coordinates rather
-  // than a ref, because a plain text element is not an interactive ref — which is
+  // than a ref, because a plain text element is not an interactive ref - which is
   // itself a documented limit of the snapshot.
   await fx.call('pageClick', { tabId: fx.tabId, x: 300, y: 250 });
 

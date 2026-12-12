@@ -2,7 +2,7 @@
 //
 // A tab the agent opened is owned; a tab the user opened never is. Closing a tab
 // is the one irreversible action in the tool surface, so it is refused unless the
-// tab is owned — the check lives here, not in the caller.
+// tab is owned - the check lives here, not in the caller.
 
 import { ERR, ShellError, STORAGE } from './const.js';
 import { push } from './log.js';
@@ -114,7 +114,7 @@ export async function createTab({ url, group = true, active = false } = {}) {
   return { tabId: tab.id, url, owned: true, groupId: grouped?.groupId ?? null };
 }
 
-/** Close a tab — owned tabs only, no exceptions. */
+/** Close a tab - owned tabs only, no exceptions. */
 export async function closeTab(tabId) {
   if (!(await isOwned(tabId))) {
     await push({ step: 'close-refused', tabId });

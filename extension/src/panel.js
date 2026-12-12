@@ -13,6 +13,8 @@ const els = {
   pause: $('pause'),
   stop: $('stop'),
   target: $('target'),
+  useCurrent: $('use-current'),
+  release: $('release'),
   group: $('group'),
   confirm: $('confirm'),
   confirmText: $('confirm-text'),
@@ -108,29 +110,37 @@ function setPauseButton(which) {
 
 function renderStatus() {
   const paused = status.paused;
-  const disconnected = !status.target;
-  // "running" is a claim about the agent being on a tab this moment; a connected
-  // but idle agent gets its own state so the blue dot keeps meaning something.
-  const state = paused
-    ? 'paused'
-    : disconnected
-      ? 'disconnected'
-      : status.state === 'HELD'
-        ? 'running'
-        : 'idle';
+  const hasTarget = Boolean(status.target);
+  const running = !paused && hasTarget && status.state === 'HELD';
+
+  // The dot has to match the words beside it.
+  //
+  // These were computed separately and drifted: no target set the dot to the red
+  // "disconnected" state while the label still read "Agent is connected, idle", so
+  // the panel showed a red alarm next to a reassurance. Both now come from one
+  // decision, and red means one thing only: the agent is gone.
+  const state = paused ? 'paused' : running ? 'running' : 'idle';
   els.dot.dataset.state = confirmId ? 'confirm' : state;
 
   if (paused) {
-    els.status.textContent = 'Paused (agent still connected)';
-    setPauseButton('resume');
+    els.status.textContent = 'Paused, agent still connected';
+  } else if (running) {
+    els.status.textContent = 'Agent is controlling this tab';
+  } else if (hasTarget) {
+    els.status.textContent = 'Connected, idle';
   } else {
-    els.status.textContent = status.state === 'HELD' ? 'Agent is controlling this tab' : 'Agent is connected, idle';
-    setPauseButton('pause');
+    els.status.textContent = 'Connected, no tab selected';
   }
+  setPauseButton(paused ? 'resume' : 'pause');
   els.pause.dataset.action = paused ? 'resume' : 'pause';
 
   // The Target line names the tab, not just the domain: a panel that says
   // "Canva" while the user looks at another tab is the bug this avoids.
+  // "Use current tab" stays available even while a tab is held: pointing the agent
+  // at a different tab is a normal thing to want. Only "Release" is conditional,
+  // because with nothing held it would suggest there is something to let go of.
+  els.release.hidden = !status.target;
+
   if (status.target) {
     const title = status.target.title || status.target.url || `tab ${status.target.tabId}`;
     // The title is what a person recognises; the id is what the agent and the audit
@@ -326,9 +336,13 @@ async function refresh() {
   render();
 }
 
-els.useCurrent = document.getElementById('use-current');
 els.useCurrent?.addEventListener('click', async () => {
   await call({ type: 'adopt-active' });
+  await refresh();
+});
+
+els.release?.addEventListener('click', async () => {
+  await call({ type: 'release-target', reason: 'panel' });
   await refresh();
 });
 

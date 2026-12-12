@@ -1,8 +1,8 @@
-// G-UX — the things that make the extension usable day to day, and the ones that
+// G-UX - the things that make the extension usable day to day, and the ones that
 // must not overstep while doing it.
 //
 // Two claims carry the safety weight here:
-//   * resize_window changes size and never position — moving someone's window is
+//   * resize_window changes size and never position - moving someone's window is
 //     not part of resizing it;
 //   * a context-menu click records a request, it does not fire a tool call. If it
 //     did, right-clicking would be an instruction the person never gave.

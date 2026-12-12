@@ -36,14 +36,14 @@ export function pngSize(base64) {
  * `btn.box.w` wide), but the PNG comes back in device pixels. On a 2x display a
  * 140 CSS-px clip is a 280 px image. Reporting one number for both is how a
  * screenshot silently gets half the wrong region, so the two are separate and
- * both measured — the pixel size comes from the PNG header, not from arithmetic.
+ * both measured - the pixel size comes from the PNG header, not from arithmetic.
  */
 /**
  * Hide the overlay for exactly one screenshot.
  *
  * The agent's own border, tint and cursor live in the page's DOM, so a screenshot
  * of the page includes them. The agent then reasons about a page with a blue frame
- * painted on it: its own UI shows up as content, and — measured on a real run — it
+ * painted on it: its own UI shows up as content, and - measured on a real run - it
  * described the badge it had drawn as part of the site.
  *
  * This lives in `capture`, not at the call sites, so every path that takes a

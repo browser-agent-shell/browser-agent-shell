@@ -1,4 +1,4 @@
-// G-Sensitive — the agent must never be able to type into a password, OTP or
+// G-Sensitive - the agent must never be able to type into a password, OTP or
 // card field, and the refusal must say which field and why.
 //
 // The unit test (tests/unit/sensitive.test.mjs) proves the predicate. This test
@@ -149,7 +149,7 @@ test('G-Sensitive: a confirmation that times out cannot run late', async (t) => 
   assert.ok(go, 'the Send button is in the outline');
 
   // The click refuses itself via a declined confirmation, then we try the same
-  // confirmation id again — a late "allow" must be inert.
+  // confirmation id again - a late "allow" must be inert.
   const call = fx.call('pageClick', { tabId: fx.tabId, ref: go.ref });
   await fx.page.waitForTimeout(200);
   const [confirm] = await fx.call('pendingConfirmList');
@@ -168,7 +168,7 @@ test('G-Sensitive: a confirmation that times out cannot run late', async (t) => 
 test('G-Sensitive: a pre-filled sensitive field never leaks its value into the snapshot', async (t) => {
   // The bug this pins: accessibleName() used to fall back to el.value, so a
   // password the user's browser had autofilled was copied into the outline and
-  // wrapped as "untrusted page content" — handed to the agent as a page label.
+  // wrapped as "untrusted page content" - handed to the agent as a page label.
   const fx = await fixture({
     html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>prefilled</title></head>
 <body style="margin:0;font:14px system-ui">
@@ -197,7 +197,7 @@ test('G-Sensitive: a pre-filled sensitive field never leaks its value into the s
     );
   }
 
-  // A non-sensitive field's value is still not used as a label either — the name
+  // A non-sensitive field's value is still not used as a label either - the name
   // of a field is its identity, not its contents, whatever the field holds.
   assert.equal(
     serialised.includes('visible search term'),
@@ -214,7 +214,7 @@ test('G-Sensitive: a pre-filled sensitive field never leaks its value into the s
   assert.equal(
     Object.hasOwn(pw.form, 'valueLength'),
     false,
-    'not how long the value is — length is a side channel',
+    'not how long the value is - length is a side channel',
   );
 
   const safe = fields.find((f) => f.form?.name === 'q');

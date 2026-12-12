@@ -184,7 +184,7 @@ export async function launchWithExtension({
     // Honour the requested viewport. Without this the window keeps Chrome's
     // default size (~756x413 on this machine), so a test page laid out for
     // 1000x800 has its lower half outside the viewport and elementFromPoint()
-    // returns null — which looked like a product bug several times.
+    // returns null - which looked like a product bug several times.
     `--window-size=${viewport.width},${viewport.height}`,
     ...(headless ? ['--headless=new'] : []),
     ...extraArgs,
@@ -273,11 +273,11 @@ export async function launchWithExtension({
       // Wait for the process to actually die, then force it.
       //
       // `proc.killed` is true the moment kill() is *called*, not when the process
-      // has exited — so `if (!proc.killed) proc.kill('SIGKILL')` was dead code and
+      // has exited - so `if (!proc.killed) proc.kill('SIGKILL')` was dead code and
       // Chrome survived every test. Measured after a few hundred runs: 4623 leftover
       // profile directories and a dozen live Chrome for Testing processes, because
       // each leaked browser still held its own profile. That pressure is what made
-      // an unrelated panel test die in setup with "browser has been closed" — the
+      // an unrelated panel test die in setup with "browser has been closed" - the
       // flake was the harness, not the product.
       const exited = new Promise((resolve) => proc.once('exit', resolve));
       proc.kill('SIGTERM');

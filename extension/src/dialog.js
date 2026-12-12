@@ -26,7 +26,7 @@
 //
 // Arming is where the user's confirmation happens, which is better than answering
 // after the fact: the user is told what the agent intends *before* it happens.
-// With nothing armed, the default stays Chrome's — dismiss — and `status` reports
+// With nothing armed, the default stays Chrome's - dismiss - and `status` reports
 // the auto-dismissal so the agent never mistakes it for a real answer.
 
 import { ShellError } from './const.js';
@@ -51,9 +51,9 @@ export const ERR_DIALOG_OPEN = 'DIALOG_OPEN';
 
 /** tabId -> { kind, message, defaultPrompt, at, answered } */
 const open = new Map();
-/** tabId -> [{ kind, message, at, answer }] — the last few dialogs, answered or not */
+/** tabId -> [{ kind, message, at, answer }] - the last few dialogs, answered or not */
 const history = new Map();
-/** tabId -> { accept, promptText, at, id } — the intent for the *next* dialog */
+/** tabId -> { accept, promptText, at, id } - the intent for the *next* dialog */
 const armed = new Map();
 const enabled = new Set();
 
@@ -158,7 +158,7 @@ export function onOpening(tabId, params) {
   open.set(tabId, entry);
 
   const intent = armedIntent(tabId);
-  // Fire the answer immediately — no await, no queue.
+  // Fire the answer immediately - no await, no queue.
   const answerPromise = intent
     ? answerNow(tabId, {
         accept: intent.accept,
@@ -193,7 +193,7 @@ export function onClosed(tabId) {
  * Refuse before dispatching while a dialog is genuinely mid-flight.
  *
  * With this architecture that window is ~13 ms, so this is a guard against a race
- * rather than the main defence — the main defence is the armed intent and the
+ * rather than the main defence - the main defence is the armed intent and the
  * auto-dismiss reporting. It exists so a caller never dispatches into a pipeline
  * that is momentarily busy.
  */

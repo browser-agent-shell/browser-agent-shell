@@ -2,10 +2,10 @@
 //
 // What is measured and what is assumed (phase 04 T04.1):
 //   * MEASURED  a pointermove with buttons: 0 while the agent holds buttons: 1
-//               is the user — no CDP dispatch ever produces that.
+//               is the user - no CDP dispatch ever produces that.
 //   * MEASURED  isTrusted is useless here: CDP events are trusted too.
 //   * ASSUMED   keydown / wheel / scroll cannot be told apart by event
-//               properties (never measured — see docs/stable-verification.md),
+//               properties (never measured - see docs/stable-verification.md),
 //               so they are classified purely by the dispatch window.
 //
 // The dispatch window is the internal flag + time window from T04.2: while the
@@ -82,7 +82,7 @@ export async function acquire({ reason = 'agent-request' } = {}) {
  *
  * State goes straight to YIELDED. An earlier version parked in YIELDING until
  * the in-flight drag released the button, which left a window where a second
- * acquire() succeeded — the agent could take control back while the user was
+ * acquire() succeeded - the agent could take control back while the user was
  * still holding the mouse. The release still has to happen (`finishYield` is
  * kept so the drag path can say so), but it no longer gates the state.
  */
@@ -100,7 +100,7 @@ export async function yieldToUser(reason) {
  *
  * Without this a failed action left the lease HELD forever: the next call would
  * see "already held" and the panel would claim the agent is controlling a tab it
- * had already given up on. A yield to the user is left alone — that state is the
+ * had already given up on. A yield to the user is left alone - that state is the
  * user's, not the agent's, and releasing it would lose the hold-off.
  */
 export async function release() {
@@ -120,7 +120,7 @@ export async function release() {
  * 159: consecutive clicks failed at click 1–8 with the pointer 700–800 px from the
  * agent's cursor and no action in flight.
  *
- * YIELDED is left untouched — that state belongs to the user and carries the
+ * YIELDED is left untouched - that state belongs to the user and carries the
  * idle hold-off.
  */
 export async function releaseIfHeld() {

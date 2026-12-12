@@ -1,11 +1,11 @@
-// G-ReadText / G-Console — the two read paths that make an agent's work verifiable.
+// G-ReadText / G-Console - the two read paths that make an agent's work verifiable.
 //
 // get_page_text: readable text without HTML and, critically, without field values.
 // page_console: console output plus uncaught exceptions, so "the page did nothing"
 // becomes "the page threw here".
 //
 // Both are page-controlled text and both must reach the agent through the
-// untrusted envelope — asserted through the real MCP path, not just at the
+// untrusted envelope - asserted through the real MCP path, not just at the
 // extension boundary.
 
 import assert from 'node:assert/strict';

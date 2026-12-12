@@ -1,4 +1,4 @@
-// Sensitive-field predicate — pure, so every rule is tested without a browser.
+// Sensitive-field predicate - pure, so every rule is tested without a browser.
 //
 // The bar from phase 07 is 12+ cases including the CSS-only disguises: sites that
 // hide a card number behind type="text" plus -webkit-text-security or a

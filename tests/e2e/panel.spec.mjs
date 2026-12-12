@@ -102,7 +102,7 @@ test('G-Panel: Pause stops the agent within 100 ms and the overlay agrees', asyn
   assert.equal(
     await page.evaluate(() => window.__clicks),
     1,
-    'no click landed after Pause — only the one from before it',
+    'no click landed after Pause - only the one from before it',
   );
 
   await panel.waitForTimeout(200);
@@ -257,17 +257,35 @@ test('G-Panel: a fresh install has a target without anyone selecting one', async
   // The explicit control works too, and is visible in the panel.
   const button = await panel.$('#use-current');
   assert.ok(button, 'the panel offers "Use current tab"');
-  const before = (await env.sw.evaluate(async () => (await globalThis.__agentShell.status()).target)).tabId;
   await button.click();
-  await panel.waitForTimeout(250);
-  const after = (await env.sw.evaluate(async () => (await globalThis.__agentShell.status()).target)).tabId;
-  assert.equal(after, before, 'using the current tab keeps the same active tab');
+  await panel.waitForTimeout(300);
+
+  // What it must produce is a tab the agent can actually drive, and a stable one.
+  //
+  // This harness opens the panel as a tab, so the browser's active tab at that
+  // moment is `chrome-extension://.../panel.html`. Adopting that was the old
+  // behaviour: a target with no overlay, no cursor and no error until the first
+  // action failed. The assertion used to be "the same tab as before", which only
+  // passed because the control adopted the panel itself. Real use has the panel in
+  // the side panel, where the active tab is the page either way.
+  const adopted = await env.sw.evaluate(async () => {
+    const target = (await globalThis.__agentShell.status()).target;
+    const tab = target ? await chrome.tabs.get(target.tabId) : null;
+    return { tabId: target?.tabId ?? null, url: tab?.url ?? null };
+  });
+  assert.ok(adopted.tabId, 'a target exists after using the current tab');
+  assert.match(adopted.url ?? '', /^http/, `the adopted tab must be a page the agent can drive, got ${adopted.url}`);
+
+  await button.click();
+  await panel.waitForTimeout(300);
+  const again = await env.sw.evaluate(async () => (await globalThis.__agentShell.status()).target?.tabId ?? null);
+  assert.equal(again, adopted.tabId, 'using the current tab again keeps the same target');
 });
 
 test('G-Panel: the Group row tells the truth about who grouped the tab', async (t) => {
   const { panel, env, tabId, server } = await setup(t);
 
-  // The tab the person opened is never pulled into the Agent group — the chosen
+  // The tab the person opened is never pulled into the Agent group - the chosen
   // product behaviour. The panel must say that, not imply a takeover.
   const row = await panel.textContent('#group');
   assert.match(row, /opened by you/, `a person's tab must be labelled as theirs, got "${row}"`);

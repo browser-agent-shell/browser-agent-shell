@@ -1,4 +1,4 @@
-// G-Isolation — the page must not be able to see or restyle the overlay.
+// G-Isolation - the page must not be able to see or restyle the overlay.
 //
 // Isolation is four layers (README §7.3.7): isolated world, closed shadow root,
 // pointer-events: none on host and children, all: initial + max z-index. Each
@@ -51,7 +51,7 @@ test('G-Isolation: page sees host.shadowRoot === null and cannot alter the overl
   assert.equal(fromPage.queryInside, 'no-shadow-root', 'page cannot query into the shadow root');
   assert.equal(fromPage.pointerEvents, 'none', 'host must not receive pointer events');
 
-  // The page can always reach the *host element* — that is unavoidable for a
+  // The page can always reach the *host element* - that is unavoidable for a
   // same-document node. What must hold: state and geometry live inside the closed
   // shadow root (so the attribute it wrote changes nothing), and host tampering
   // is detected and reverted.

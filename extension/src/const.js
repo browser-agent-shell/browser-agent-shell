@@ -17,8 +17,8 @@ export const PALETTE = {
 export const LABELS = {
   RUNNING: 'Agent is controlling this tab',
   PAUSED: 'Paused',
-  PAUSED_BY_USER: 'Paused — you took control',
-  GRANT: (host) => `Waiting for your permission — ${host}`,
+  PAUSED_BY_USER: 'Paused, you took control',
+  GRANT: (host) => `Waiting for your permission: ${host}`,
   CONFIRM: 'Waiting for you to confirm send',
   DIALOG: (kind) => (kind === 'beforeunload' ? 'This page is asking to leave' : `This page is asking: ${kind}`),
   DISCONNECTED: 'Agent disconnected',

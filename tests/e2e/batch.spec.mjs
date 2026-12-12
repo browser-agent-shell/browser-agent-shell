@@ -1,4 +1,4 @@
-// G-Batch — several actions in one call, without losing the safety rails.
+// G-Batch - several actions in one call, without losing the safety rails.
 //
 // Batching is only worth having if it stays interruptible and refuses to become a
 // way to submit ten things at once. So the gate is mostly about the guards:

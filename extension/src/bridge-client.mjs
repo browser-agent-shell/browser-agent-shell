@@ -180,7 +180,7 @@ export async function pollOnce() {
  * Tell the daemon to stop (or resume) accepting action tools.
  *
  * Why the extension drives it: Pause is the user's button, and the user only
- * presses it in the panel — but the daemon must also refuse, or an agent could
+ * presses it in the panel - but the daemon must also refuse, or an agent could
  * keep working through a wedged extension. Best-effort on purpose: if the daemon
  * is not reachable the extension's own refusal still holds, so a Pause never
  * fails just because the bridge is down.
@@ -263,7 +263,7 @@ export function handshakeWithHost(hostName = NATIVE_HOST) {
 /**
  * Configure from the host when it is available, otherwise fall back to whatever is
  * already stored. Called on every boot, so a daemon restart is picked up without a
- * reload — the port and secret in the session file are the current ones.
+ * reload - the port and secret in the session file are the current ones.
  */
 export async function configureFromHost({ hostName = NATIVE_HOST } = {}) {
   const answer = await handshakeWithHost(hostName);

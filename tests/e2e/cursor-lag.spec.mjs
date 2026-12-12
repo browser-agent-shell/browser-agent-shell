@@ -1,4 +1,4 @@
-// G-Lag — the cursor must follow the action, in the right mode.
+// G-Lag - the cursor must follow the action, in the right mode.
 //
 // docs/cursor-flex-test.md measured the two modes: glide p50 4.05 px / p95 21.41
 // px, immediate 0.00 px. The conclusion taken into the design was that glide is
@@ -35,7 +35,7 @@ test('G-Lag: immediate mode tracks to sub-pixel, glide stays inside p95 30 px', 
   // ── glide, between nearby points (the case glide exists for) ──────────────
   // Lag is measured against the point currently commanded, one per step. A glide
   // that has just been told to cross 700 px is *supposed* to be far from the
-  // target — that is what gliding means — so a far jump is measured separately,
+  // target - that is what gliding means - so a far jump is measured separately,
   // by settling time, below.
   // Warm up on the path start first: lag is measured in steady state, not while
   // the cursor is still crossing the screen from the previous section.
@@ -43,7 +43,7 @@ test('G-Lag: immediate mode tracks to sub-pixel, glide stays inside p95 30 px', 
   await fx.page.waitForTimeout(80);
   await fx.call('overlay.sample', fx.tabId, 'start');
   // Movement speed matters for this metric: lag under glide is proportional to
-  // how fast the target travels. 3 px per 9 ms is ~330 px/s — the speed of a
+  // how fast the target travels. 3 px per 9 ms is ~330 px/s - the speed of a
   // deliberate drag, which is what glide is for. A faster stroke is measured by
   // the drag test below, where the mode is immediate.
   const glidePath = Array.from({ length: 120 }, (_, i) => ({
@@ -84,7 +84,7 @@ test('G-Lag: immediate mode tracks to sub-pixel, glide stays inside p95 30 px', 
     assert.ok(settledAt <= 260, `glide took ${settledAt} ms to settle (cap 220 ms + measurement slack)`);
     const startDev = Math.hypot(from.x - x, from.y - y);
     // The property glide exists for: after the command returns, the cursor is
-    // *not* at the target yet — it travels. Asserting `frame0 <= startDev`
+    // *not* at the target yet - it travels. Asserting `frame0 <= startDev`
     // measured the first probe before the first animation frame ran, so it read
     // the un-eased position and failed by 0.4 px of jitter.
     assert.ok(

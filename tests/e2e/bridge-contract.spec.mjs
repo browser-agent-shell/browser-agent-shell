@@ -1,11 +1,11 @@
-// The bridge always calls a worker entry point as `api[fnName](args)` — one
+// The bridge always calls a worker entry point as `api[fnName](args)` - one
 // argument, the args object. An entry point that takes a scalar therefore receives
 // `{ tabId: 12 }` where it expected `12`, and every lookup built on it becomes
 // "[object Object]".
 //
 // That is not hypothetical: `tabsClose(tabId)` was written that way, so every call
 // to `tabs_close` through the daemon answered "Refusing to close a tab the agent did
-// not open" — for a tab the agent had opened. The ownership rule was doing its job
+// not open" - for a tab the agent had opened. The ownership rule was doing its job
 // perfectly on the string "[object Object]". Found by trying to close two tabs.
 //
 // Two gates: the class (every entry point's signature) and the instance (closing a
@@ -107,7 +107,7 @@ test('G-Bridge: tabs_close still refuses a tab the agent did not open', async (t
 
 test('G-Bridge: a tab the agent opens by clicking a link belongs to the agent', async (t) => {
   // `tabs_create` is not the only way the agent makes a tab. Clicking a link, or a
-  // button that calls window.open, opens one too — and that is how every "new
+  // button that calls window.open, opens one too - and that is how every "new
   // project" flow on the web works. Those tabs were unowned, so the agent could not
   // group them or close them, and a real session left a pile behind.
   const fx = await fixture({
@@ -139,7 +139,7 @@ test('G-Bridge: a tab the agent opens by clicking a link belongs to the agent', 
   assert.ok(opened, 'the click did not open a tab at all, so this gate proves nothing');
 
   // Owned is the product claim: it is what lets the agent group and close it.
-  // Read through `tabsList` rather than the raw storage key — the list is the
+  // Read through `tabsList` rather than the raw storage key - the list is the
   // surface the agent actually reasons about, and hardcoding the key here only
   // tested my memory of it.
   const listed = await fx.call('tabsList');
@@ -170,7 +170,7 @@ test('G-Bridge: a tab opened long after the agent acted is not adopted', async (
   const before = await fx.sw.evaluate(async () => (await chrome.tabs.query({})).map((tab) => tab.id));
 
   // Wait past the adoption window, then open the tab by pressing Enter on the
-  // focused link from the page itself — no agent input involved.
+  // focused link from the page itself - no agent input involved.
   await fx.page.waitForTimeout(5200);
   await fx.page.evaluate(() => document.getElementById('pop').click());
 

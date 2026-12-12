@@ -67,8 +67,8 @@ test('B3 regression: interactive nodes below 15 levels deep are still found', as
   // never reached, so there is nothing to click.
   const shallow = await fx.call('pageSnapshot', { tabId: fx.tabId, maxDepth: 15 });
   const shallowRef = shallow.outline.find((i) => i.name === 'Deep button' && i.ref);
-  assert.equal(shallowRef, undefined, 'at depth 15 the button gets no ref — the old limit really did cut it');
-  // At depth 15 the button is not merely unclickable — it is absent, and after the
+  assert.equal(shallowRef, undefined, 'at depth 15 the button gets no ref - the old limit really did cut it');
+  // At depth 15 the button is not merely unclickable - it is absent, and after the
   // `emitsText` fix nothing of it leaks through its ancestors either. That is a
   // stronger claim than the old "text-only rows remain": the old limit made the
   // whole subtree invisible, which is exactly what made snapshots look empty.
@@ -102,7 +102,7 @@ test('G-Snapshot: a page that renders late is picked up on retry', async (t) => 
   const immediate = await fx.call('pageSnapshot', { tabId: fx.tabId });
   const immediateButtons = immediate.outline.filter((i) => i.role === 'button').length;
 
-  // Retry until the content appears, bounded — this is the product behaviour for
+  // Retry until the content appears, bounded - this is the product behaviour for
   // a page that is not done rendering, not an unbounded wait.
   let snap = immediate;
   const deadline = Date.now() + 3000;

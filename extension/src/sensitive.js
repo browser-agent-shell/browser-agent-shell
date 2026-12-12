@@ -1,4 +1,4 @@
-// Sensitive-field detection — pure, no DOM, so it can be unit-tested without a
+// Sensitive-field detection - pure, no DOM, so it can be unit-tested without a
 // browser and used identically by the worker, the panel and the daemon.
 //
 // Rules 1–4 come from the Claude for Chrome bundle analysis

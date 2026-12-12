@@ -47,7 +47,7 @@ async function persistSession(state) {
 /**
  * Can this extension actually drive the tab right now?
  * Needed because chrome.debugger.getTargets().attached is true for ANY
- * attachment — DevTools, another CDP client, or us — so it cannot tell us whose
+ * attachment - DevTools, another CDP client, or us - so it cannot tell us whose
  * it is. A command that succeeds proves it is ours.
  */
 async function probeOwnership(tabId) {
@@ -80,7 +80,7 @@ export async function attach(tabId, { retries = 3 } = {}) {
     } catch (err) {
       const code = classify(err);
       if (code === ERR.DEVTOOLS_CONFLICT) {
-        // "Another debugger is already attached" — but after a worker restart the
+        // "Another debugger is already attached" - but after a worker restart the
         // other debugger may be our own earlier attachment. Only a working
         // command distinguishes the two.
         if (await probeOwnership(tabId)) {
@@ -148,7 +148,7 @@ export function attachedTabIds() {
  *
  * Chrome shows a persistent "an extension started debugging this browser" infobar
  * for as long as any attachment exists. Leaving one attached to a tab the agent is
- * no longer driving keeps that bar on screen over a tab the person is using — which
+ * no longer driving keeps that bar on screen over a tab the person is using - which
  * is exactly how it was reported: a plain YouTube tab, no agent target, banner
  * still up. Attaching must be a consequence of acting, so the attachment goes when
  * the acting stops.

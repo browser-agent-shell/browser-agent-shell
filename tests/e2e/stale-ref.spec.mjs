@@ -1,4 +1,4 @@
-// G-Stale — a ref from an old snapshot must fail closed.
+// G-Stale - a ref from an old snapshot must fail closed.
 //
 // The dangerous failure is not "the ref errors", it is "the ref resolves to a
 // different element and the agent clicks there". So the gate asserts both:
@@ -50,7 +50,7 @@ test('G-Stale: a ref is refused after navigation and nothing is clicked', async 
   assert.match(String(refusal.message), /STALE_REF|stale/i, `unexpected error: ${refusal.message}`);
 
   const after = await pageState(fx.page);
-  assert.equal(after.clicks, 0, 'the new document received no click — the old ref did not resolve onto anything');
+  assert.equal(after.clicks, 0, 'the new document received no click - the old ref did not resolve onto anything');
 
   // And the lease was not left held by a half-run action.
   const lease = await fx.call('lease.state');

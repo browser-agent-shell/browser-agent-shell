@@ -1,7 +1,7 @@
 // Console + exception capture.
 //
 // Why: when an agent's own action breaks a page, the symptom is usually an
-// uncaught exception or a console.error — and without this the agent sees a
+// uncaught exception or a console.error - and without this the agent sees a
 // visually unchanged page and guesses at the cause. `Runtime.exceptionThrown` is
 // the more important of the two: a page can log nothing and still be broken.
 //

@@ -2,11 +2,11 @@
 //
 // Two requirements that pull in opposite directions, reported together:
 //
-//   1. "overlay có border nhưng không có vùng màu giao thoa gradient mờ dần" — a
+//   1. "overlay có border nhưng không có vùng màu giao thoa gradient mờ dần" - a
 //      border alone did not read as "the agent is working". The tint was there at
 //      0.17 alpha over 44 px, which on a light page is invisible; and nothing moved,
 //      so an idle-looking frame and a working agent looked the same.
-//   2. "chụp page để view thì không bị chụp kèm theo lớp overlay" — the overlay is
+//   2. "chụp page để view thì không bị chụp kèm theo lớp overlay" - the overlay is
 //      real DOM in the page, so a screenshot of the page contained it. The agent
 //      then had its own border and badge in the picture it reasons about.
 //
@@ -31,12 +31,17 @@ async function setup(t) {
   return fx;
 }
 
-test('G-Presence 1: the frame carries a gradient veil that fades inward', async (t) => {
+test('G-Presence 1: the frame carries one tint that fades inward from every edge', async (t) => {
   const fx = await setup(t);
   const probe = await fx.call('overlay.probe', fx.tabId);
 
   assert.equal(probe.veil.present, true, 'the veil element must exist');
-  assert.match(probe.veil.background, /linear-gradient/, `background was ${probe.veil.background}`);
+  // One shape, not a stack. Four gradients were two bugs in a row: they summed their
+  // alpha where they overlapped, and when separated they still met at the corners
+  // along four different fade axes, which reads as a crease.
+  assert.equal(probe.veil.shapes, 1, `the veil is ${probe.veil.shapes} shapes; it must be one`);
+  assert.match(probe.veil.blur ?? '', /blur/, `the veil is not blurred: ${probe.veil.blur}`);
+  assert.doesNotMatch(probe.veil.stroke ?? '', /rgba\(0, 0, 0, 0\)|none/, 'the veil stroke is invisible');
   assert.ok(probe.veil.box.w > 0 && probe.veil.box.h > 0, `veil box is ${JSON.stringify(probe.veil.box)}`);
 
   // The tint must be the page's size, not a strip: it is a wash over the whole
@@ -57,7 +62,7 @@ test('G-Presence 1: the frame carries a gradient veil that fades inward', async 
     return el?.id ?? el?.tagName ?? null;
   });
   assert.notEqual(clickable, '__agent_shell_overlay', 'the veil must not be the hit-test target');
-  console.log('G-Presence 1:', JSON.stringify({ bg: probe.veil.background.slice(0, 60), box: probe.veil.box }));
+  console.log('G-Presence 1:', JSON.stringify({ shapes: probe.veil.shapes, stroke: probe.veil.stroke, blur: probe.veil.blur, box: probe.veil.box }));
 });
 
 test('G-Presence 2: only a running agent breathes', async (t) => {
@@ -74,7 +79,7 @@ test('G-Presence 2: only a running agent breathes', async (t) => {
   assert.equal(paused.frameAnimation, 'none', `paused frame still animating: ${paused.frameAnimation}`);
   assert.equal(paused.veil.animation, 'none', `paused veil still animating: ${paused.veil.animation}`);
 
-  // Disconnected keeps its tint off the page entirely — red is a statement about a
+  // Disconnected keeps its tint off the page entirely - red is a statement about a
   // tab, and a stopped agent has no business tinting one.
   await fx.call('overlay.state', fx.tabId, 'disconnected', 'Agent disconnected');
   const gone = await fx.call('overlay.probe', fx.tabId);
@@ -148,7 +153,7 @@ test('G-Presence 4: the veil bands do not stack on each other', async (t) => {
 
   // On a white page the veil can only darken. Where four gradients overlap in a
   // corner the alpha stacks, so the corner goes markedly darker than the middle of
-  // the same edge — which is exactly the banding that was reported.
+  // the same edge - which is exactly the banding that was reported.
   const at = (x, y) => png.at(Math.round(x), Math.round(y));
   const luminance = (px) => 0.2126 * px.r + 0.7152 * px.g + 0.0722 * px.b;
 

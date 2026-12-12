@@ -10,7 +10,7 @@
 // in parallel, competing for the OS mouse.
 //
 // Tests run serially (--test-concurrency=1 in the npm script). Every gate drives a
-// real browser window and, for the lease, the real OS mouse — running two at once
+// real browser window and, for the lease, the real OS mouse - running two at once
 // makes them compete for focus and the failures would be about the harness, not
 // the product.
 

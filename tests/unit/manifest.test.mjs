@@ -48,7 +48,7 @@ test('every file named by the manifest exists', () => {
 
 test('icons: four sizes exist, are PNG, and are the size they claim', () => {
   // A toolbar icon is drawn at 16 px. If only a 128 is declared, Chrome scales it
-  // down itself and the result is whatever its scaler does — which measured as a
+  // down itself and the result is whatever its scaler does - which measured as a
   // grey smudge. Declaring each size means the file that ships is the file that
   // was reviewed at that size (docs/icon-review.png).
   const icons = manifest.icons ?? {};

@@ -10,8 +10,11 @@
  *     swapped for another vendor's glyph.
  *   - Machine strings (origins, tab ids, timestamps) are monospace, because people
  *     compare them character by character.
- *   - Colour carries exactly one meaning: whale blue is the agent working, amber is
- *     your turn, grey is stopped, red is gone. Nothing decorative is coloured.
+ *   - Colour carries exactly one meaning: blue is the agent working, amber is your
+ *     turn, grey is idle or paused. Nothing decorative is coloured. Red is kept for
+ *     the actions that end or interrupt (Stop, a refused action) rather than for a
+ *     state dot, because a red dot beside a reassuring sentence was exactly the
+ *     contradiction this panel shipped once.
  */
 
 :root {
@@ -24,20 +27,26 @@
   --red: #b91c1c;
   --green: light-dark(#15803d, #4ade80);
 
-  --ink: light-dark(#0b1f2a, #e8eef3);
-  --muted: light-dark(#5a6b78, #93a3b0);
-  --faint: light-dark(#8c9aa6, #7b8a97);
+  /* Chrome's own material palette. The side panel is rendered inside the browser
+   * chrome, so its neutrals have to be the browser's neutrals: an independent set,
+   * however tasteful, reads as a foreign surface pasted over the window. Values are
+   * Chrome's dark= #202124 surface, #3c4043 hairlines, #e8eaed ink; light = #ffffff,
+   * #dadce0, #202124. */
+  --ink: light-dark(#202124, #e8eaed);
+  --muted: light-dark(#5f6368, #9aa0a6);
+  --faint: light-dark(#80868b, #80868b);
 
-  --surface: light-dark(#ffffff, #171a1d);
-  --line: light-dark(#e4e9ed, #262b30);
-  --line-soft: light-dark(#eef2f4, #202429);
+  --surface: light-dark(#ffffff, #202124);
+  --raised: light-dark(#f8f9fa, #292a2d);
+  --line: light-dark(#dadce0, #3c4043);
+  --line-soft: light-dark(#e8eaed, #35363a);
 
-  --amber-line: light-dark(#e8cfae, #4a3a22);
-  --amber-wash: light-dark(#fdf7ee, #241c10);
+  --amber-line: light-dark(#e8cfae, #5c4a2a);
+  --amber-wash: light-dark(#fdf7ee, #2a2114);
   --amber-ink: light-dark(#6d4413, #f0d7b4);
-  --red-line: light-dark(#e6c4c4, #4a2a2a);
+  --red-line: light-dark(#e6c4c4, #5c3333);
   --red-wash: light-dark(#b91c1c0d, #b91c1c22);
-  --whale-line: light-dark(#bcd2e0, #2a4658);
+  --whale-line: light-dark(#bcd2e0, #2f4d61);
   --red-ink: light-dark(#8f1616, #f0a4a4);
 
   --radius: 8px;
@@ -58,6 +67,9 @@ body {
   color: var(--ink);
   background: var(--surface);
   -webkit-font-smoothing: antialiased;
+  /* Fill the panel exactly. Any inset from the browser's own edge shows as a seam,
+   * because Chrome paints its panel background behind this document. */
+  min-height: 100vh;
 }
 
 /* header */
@@ -93,8 +105,7 @@ body {
 /* Connected but doing nothing. Grey, not whale blue: the blue dot means "the agent
  * is on a tab right now", and using it for idle made every idle panel look busy. */
 .dot[data-state="idle"] {
-  background: transparent;
-  box-shadow: inset 0 0 0 2px var(--faint);
+  background: var(--faint);
 }
 
 .dot[data-state="confirm"] {
@@ -105,11 +116,6 @@ body {
 .dot[data-state="paused"] {
   background: var(--grey);
   box-shadow: 0 0 0 3px light-dark(#6b72801f, #6b728033);
-}
-
-.dot[data-state="disconnected"] {
-  background: var(--red);
-  box-shadow: 0 0 0 3px light-dark(#b91c1c1f, #b91c1c33);
 }
 
 /* Two lines, never cut mid-sentence. The old rule set nowrap plus an ellipsis, so
@@ -160,6 +166,13 @@ body {
 .btn:focus-visible {
   outline: none;
   box-shadow: var(--focus-ring);
+}
+
+/* The hidden attribute must win over .btn's display, or a "hidden" button stays on
+ * screen: author styles outrank the user agent's [hidden] rule regardless of
+ * specificity. */
+.btn[hidden] {
+  display: none;
 }
 
 .btn[disabled] {
@@ -232,9 +245,9 @@ body {
 
 .row {
   display: grid;
-  grid-template-columns: 58px 1fr auto;
+  grid-template-columns: 58px 1fr auto auto;
   align-items: baseline;
-  gap: 8px;
+  gap: 6px;
 }
 
 .row + .row {
@@ -261,6 +274,16 @@ body {
   font-size: 10.5px;
   line-height: 1.4;
   color: var(--faint);
+}
+
+#release {
+  color: var(--muted);
+}
+
+#release:hover {
+  color: var(--red);
+  border-color: var(--red-line);
+  background: var(--red-wash);
 }
 
 #group {

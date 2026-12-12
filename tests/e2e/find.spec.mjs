@@ -1,4 +1,4 @@
-// G-Find — locating an element must not require reading the whole page.
+// G-Find - locating an element must not require reading the whole page.
 //
 // The claim under test is narrower than "search works". It is: a ref from `find`
 // is usable by `page_click` **immediately**, with no snapshot in between, and the
@@ -50,7 +50,7 @@ test('G-Find: exact match wins, and its ref clicks immediately with no snapshot'
   assert.equal(hit.role, 'button');
   assert.ok(hit.ref, 'a ref is returned');
 
-  // The ref must work straight away — this is the whole point.
+  // The ref must work straight away - this is the whole point.
   await fx.call('pageClick', { tabId: fx.tabId, ref: hit.ref });
   assert.equal(await fx.page.evaluate(() => window.__clicks), 1, 'the find-ref clicked the button');
   assert.deepEqual(await fx.page.evaluate(() => window.__which), ['target'], 'and it clicked the right one');
@@ -59,7 +59,7 @@ test('G-Find: exact match wins, and its ref clicks immediately with no snapshot'
 test('G-Find: prefix and contains tiers are reported, and exact still wins', async (t) => {
   const fx = await setup(t);
 
-  // 'press' is a prefix of "Press me", not an exact match — and the tier says so.
+  // 'press' is a prefix of "Press me", not an exact match - and the tier says so.
   const prefix = await fx.call('pageFind', { tabId: fx.tabId, query: 'press' });
   assert.equal(prefix.matchedBy, 'prefix', `case-insensitive prefix expected, got ${prefix.matchedBy}`);
   assert.equal(prefix.results[0].name, 'Press me', 'the reported name keeps its real case');

@@ -1,7 +1,7 @@
 // Native messaging host manifests for the daemon.
 //
 // Chrome, Chromium, Edge and Brave each look in their own NativeMessagingHosts
-// directory and each manifest allows exactly one extension id — the id derived
+// directory and each manifest allows exactly one extension id - the id derived
 // from the fixed `key` in extension/manifest.json, so it never changes between
 // installs (scripts/stable-profile.mjs owns that derivation; this file imports it
 // rather than copying it).

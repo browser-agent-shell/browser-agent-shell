@@ -1,4 +1,4 @@
-// chrome-agent-shell service worker — the hub.
+// chrome-agent-shell service worker - the hub.
 //
 // Everything the daemon and the e2e harness call goes through `__agentShell` at
 // the bottom of this file, so tests exercise the same path the product uses.
@@ -51,7 +51,7 @@ async function overlayCss() {
 
 async function tell(tabId, message) {
   // Always the top frame. With all_frames enabled, an untargeted sendMessage
-  // returns whichever frame answers first — measured as an overlay probe coming
+  // returns whichever frame answers first - measured as an overlay probe coming
   // back from inside an iframe with coordinates offset by the frame's position.
   // Every visual the agent draws lives in the top frame.
   return chrome.tabs.sendMessage(tabId, { css: await overlayCss(), ...message }, { frameId: 0 });
@@ -97,7 +97,7 @@ async function overlayState(tabId, { state, label, active = true, visible }) {
  *
  * The single question that decides whether the overlay may draw anything. A tab
  * the person opened is never the agent's, so it must look untouched: no border, no
- * badge, no cursor. Reported from use — a plain YouTube tab the user had navigated
+ * badge, no cursor. Reported from use - a plain YouTube tab the user had navigated
  * to was showing "Agent is controlling this tab" while the agent had no target at
  * all.
  */
@@ -105,7 +105,7 @@ async function isAgentTab(tabId) {
   if (!tabId) return false;
   const target = await tabs.getTarget().catch(() => null);
   if (!target || target.tabId !== tabId) return false;
-  // A paused agent still owns its tab — the badge says "Paused by you" there,
+  // A paused agent still owns its tab - the badge says "Paused by you" there,
   // which is information the person wants. Pausing is not stopping.
   return true;
 }
@@ -213,7 +213,7 @@ async function action(tool, { tabId, args = {}, needsGrant = true, needsAttach =
       await dialog.install(id).catch(() => {});
       // Keep the page's input path alive while the tab is in the background.
       // Without this, document.hasFocus() is false on a background tab and many
-      // sites drop key events — page_type reports success and the page stays empty.
+      // sites drop key events - page_type reports success and the page stays empty.
       // It emulates focus for input handling; it does not bring the tab forward
       // or change which tab the person is looking at.
       await dbg
@@ -226,8 +226,8 @@ async function action(tool, { tabId, args = {}, needsGrant = true, needsAttach =
     if (needsAttach && id) dialog.assertNoDialog(id);
     return { id };
   } catch (err) {
-    // Logging happens in the outer tool wrapper, so an action that fails later —
-    // a stale ref, a lost lease, a refused field — is recorded too, once.
+    // Logging happens in the outer tool wrapper, so an action that fails later  -
+    // a stale ref, a lost lease, a refused field - is recorded too, once.
     throw err;
   }
 }
@@ -336,7 +336,7 @@ async function tabsCreate({ url, group = true, active = false } = {}) {
  *
  * Takes an object, like every other entry point: the bridge always calls
  * `api[fnName](args)`, so a scalar parameter receives `{ tabId }` and every lookup
- * built from it becomes "[object Object]". That is not a subtle failure — it made
+ * built from it becomes "[object Object]". That is not a subtle failure - it made
  * `tabs_close` refuse every tab as "not opened by the agent", for its whole life,
  * while looking like a ownership rule doing its job.
  */
@@ -386,7 +386,7 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
   const hasRef = typeof ref === 'string' && ref.length > 0;
   const hasPoint = Number.isFinite(x) && Number.isFinite(y);
   if (hasRef === hasPoint) {
-    throw new ShellError(ERR.BAD_ARGS, 'page_click takes either a ref or {x, y} — exactly one.');
+    throw new ShellError(ERR.BAD_ARGS, 'page_click takes either a ref or {x, y} - exactly one.');
   }
   const { id } = await action('page_click', { tabId, args: { ref, x, y } });
   await holdLease('page_click');
@@ -413,7 +413,7 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
     const answer = await requestConfirm({
       tabId: id,
       kind: 'submit-click',
-      summary: `Click "${resolved.name || resolved.tag}" — this looks like it submits something.`,
+      summary: `Click "${resolved.name || resolved.tag}" - this looks like it submits something.`,
     });
     if (!answer.allowed) {
       await push({ step: 'action', tool: 'page_click', outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
@@ -438,7 +438,7 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
 
   // Guard against a viewport that changes between resolving the ref and
   // dispatching the click. Measured on a real page: the side panel opened, the
-  // window narrowed by ~250 px, and the click went to the old coordinate — landing
+  // window narrowed by ~250 px, and the click went to the old coordinate - landing
   // on empty space while the tool reported success. A resize re-resolves and
   // retries once; if it moved again, the click is refused rather than guessed.
   const geometry = () => refs.inject(id, () => ({ w: window.innerWidth, h: window.innerHeight }), []).catch(() => null);
@@ -731,7 +731,7 @@ async function groupUpdate({ tabId, title, color, collapsed } = {}) {
  * Why "arm" rather than "answer": Chrome gives the extension ~13 ms between
  * `Page.javascriptDialogOpening` and its own dismissal, so there is no time to
  * ask the user after the fact. The user is asked *before*, at arming time, which
- * is also the more honest order — they approve an intention, not a fait accompli.
+ * is also the more honest order - they approve an intention, not a fait accompli.
  */
 async function pageDialog({ tabId, action = 'status', accept, promptText } = {}) {
   const started = Date.now();
@@ -791,7 +791,7 @@ async function pageDialog({ tabId, action = 'status', accept, promptText } = {})
  * Show the agent's plan in the panel.
  *
  * Display only: it changes nothing about what the agent is allowed to do. That is
- * the whole point — the person should be able to see intent before the actions,
+ * the whole point - the person should be able to see intent before the actions,
  * and the log afterwards.
  */
 async function updatePlan({ steps } = {}) {
@@ -809,7 +809,7 @@ async function updatePlan({ steps } = {}) {
   return { ok: true, steps: clean };
 }
 
-/** Resize the window that holds the target tab — size only, position untouched. */
+/** Resize the window that holds the target tab - size only, position untouched. */
 async function resizeWindow({ tabId, width, height } = {}) {
   if (!Number.isFinite(width) || !Number.isFinite(height)) {
     throw new ShellError(ERR.BAD_ARGS, 'resize_window needs numeric width and height');
@@ -935,7 +935,7 @@ async function pageHoldKey({ tabId, key, ref, x, y, durationMs = 300, modifiers 
   return result;
 }
 
-/** Where the agent cursor is right now — so it does not have to guess. */
+/** Where the agent cursor is right now - so it does not have to guess. */
 async function pageCursorPosition({ tabId } = {}) {
   const id = await tabs.resolveTargetTab(tabId);
   const probe = await tell(id, { type: 'agent-probe' }).catch(() => null);
@@ -944,7 +944,7 @@ async function pageCursorPosition({ tabId } = {}) {
   }
   // `target` is where the cursor was told to go; `position` is where it actually
   // is right now (mid-glide they differ). Both are reported, and so is what the
-  // page says is under the point — the thing the previous version could not answer.
+  // page says is under the point - the thing the previous version could not answer.
   const under = await refs
     .inject(id, hitTest, [{ x: probe.position.x, y: probe.position.y }])
     .catch(() => null);
@@ -974,7 +974,7 @@ const BATCH_TOOLS = new Set([
  * Several actions in one call.
  *
  * Rules that exist because the alternative is dangerous rather than merely slow:
- *   * only action tools — a snapshot inside a batch would return a payload nobody
+ *   * only action tools - a snapshot inside a batch would return a payload nobody
  *     parses while the actions keep running;
  *   * the lease is checked between steps, so a person touching the page stops the
  *     batch at the next boundary;
@@ -1105,7 +1105,7 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
 async function pause({ reason = 'pause-button' } = {}) {
   const state = await lease.setPaused(true, { reason });
   // Defence in depth: the daemon refuses action tools too, so Pause holds even if
-  // this worker is wedged. Best-effort — the extension's refusal is already in
+  // this worker is wedged. Best-effort - the extension's refusal is already in
   // force either way.
   const remote = await bridge.setPaused(true).catch(() => null);
   const target = await tabs.getTarget();
@@ -1152,6 +1152,22 @@ async function stop() {
  */
 async function selectTarget(tabId) {
   const previous = await tabs.getTarget().catch(() => null);
+
+  // A tab the agent cannot drive must not become the target. Browser-internal
+  // pages cannot be scripted or overlaid, so adopting one produced a target with no
+  // overlay, no cursor and no error until the first action failed. "Use current tab"
+  // made that easy to hit: it takes whatever is in front, including this extension's
+  // own panel.
+  const candidate = await chrome.tabs.get(tabId).catch(() => null);
+  if (!candidate) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.', { tabId });
+  if (!/^https?:|^file:/.test(candidate.url ?? '')) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `This tab cannot be driven: ${candidate.url || 'unknown URL'}. Pick a normal web page.`,
+      { tabId, url: candidate.url },
+    );
+  }
+
   const target = await tabs.setTarget(tabId);
   if (previous?.tabId && previous.tabId !== target.tabId) {
     await overlayState(previous.tabId, {
@@ -1164,6 +1180,32 @@ async function selectTarget(tabId) {
   }
   await ensureOverlay(target.tabId).catch(() => null);
   return target;
+}
+
+/**
+ * Let go of the tab, without stopping or pausing the agent.
+ *
+ * Selecting a target had no inverse: "Use current tab" pointed the agent at a tab
+ * and the only way back was Stop, which also paused the session and detached
+ * everything. So a person who mis-clicked was stuck with an agent overlay on a tab
+ * they never meant to hand over, and their only exit cost them the whole session.
+ *
+ * Stop remains "end this and pause". This is "not that tab".
+ */
+async function releaseTarget({ reason = 'release-target' } = {}) {
+  const target = await tabs.getTarget().catch(() => null);
+  if (target?.tabId) {
+    await overlayState(target.tabId, {
+      state: 'disconnected',
+      label: LABELS.DISCONNECTED,
+      active: false,
+      visible: false,
+    }).catch(() => {});
+    await dbg.detach(target.tabId).catch(() => {});
+  }
+  await tabs.clearTarget().catch(() => null);
+  await push({ step: 'target-released', tabId: target?.tabId ?? null, reason });
+  return { released: target?.tabId ?? null, target: null };
 }
 
 /** Overlay feedback for whichever tab has a dialog open. Called by the alarm. */
@@ -1224,7 +1266,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   }
   if (message.type === 'overlay-ready') {
     // Every tab loads the content script, and almost none of them belong to the
-    // agent. So the default answer is "stay invisible" — the frame is drawn only
+    // agent. So the default answer is "stay invisible" - the frame is drawn only
     // for the tab the agent actually has.
     //
     // Watching for human input stays off either way: nothing is in flight yet, so
@@ -1258,11 +1300,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     policy: () => policy.read(),
     'set-policy': () => policy.write(message.patch ?? {}),
     'select-target': () => selectTarget(message.tabId),
-    // "Use the tab I am looking at" — the explicit version of the boot default.
+    'release-target': () => releaseTarget({ reason: message.reason ?? 'panel' }),
+    // "Use the tab I am looking at" - the explicit version of the boot default.
     'adopt-active': async () => {
+      // Skip over this extension's own pages and other browsers' UI: they cannot be
+      // driven, so the most recent ordinary tab is the honest answer to "the tab I
+      // am looking at".
       const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      if (!active) throw new ShellError(ERR.NO_TARGET, 'No active tab.');
-      return selectTarget(active.id);
+      if (active && /^https?:|^file:/.test(active.url ?? '')) return selectTarget(active.id);
+      const candidates = await chrome.tabs.query({ lastFocusedWindow: true });
+      const usable = candidates.filter((tab) => /^https?:|^file:/.test(tab.url ?? ''));
+      const best = usable.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0))[0];
+      if (!best) throw new ShellError(ERR.NO_TARGET, 'No drivable tab in this window.');
+      return selectTarget(best.id);
     },
     tabs: () => tabs.listTabs(),
   };
@@ -1321,7 +1371,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
  * Pick a sensible starting target.
  *
  * Without this, a fresh install has no target tab and every tool answers
- * NO_TARGET — the panel says "no tab selected" and nothing the person does in it
+ * NO_TARGET - the panel says "no tab selected" and nothing the person does in it
  * can fix that, because there was no control for it. Measured while writing the
  * first-run checklist: step 2 would have failed on a clean profile.
  *
@@ -1361,7 +1411,7 @@ chrome.runtime.onStartup.addListener(() => boot('startup'));
  * A tab the agent's own click opened belongs to the agent.
  *
  * `tabs_create` is not the only way the agent makes a tab: clicking a link, or a
- * button that calls window.open, opens one too — and that is how every "new
+ * button that calls window.open, opens one too - and that is how every "new
  * project" flow works. Those tabs were not owned, so the agent could not group
  * them, could not close them, and (reported from use) left a pile of them behind
  * after a test.
@@ -1395,11 +1445,11 @@ chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() 
 /**
  * Wrap an action entry point so that two things can never be forgotten:
  *   1. a failure does not leave the lease held;
- *   2. every failure is logged with its tool name and outcome — the panel has to
+ *   2. every failure is logged with its tool name and outcome - the panel has to
  *      show refusals and aborts, not just successes.
  */
 // Tools that legitimately keep a press alive or release it themselves. Everything
-// else that *dispatches input* must let go of an orphaned press first — but read
+// else that *dispatches input* must let go of an orphaned press first - but read
 // tools must not: asking where the cursor is should not cancel a hold.
 const RELEASE_TOOLS = new Set(['page_mouse_up', 'page_drag', 'page_batch', 'page_mouse_down']);
 const ACTION_TOOLS = new Set([
@@ -1449,7 +1499,7 @@ function leasedTool(name, fn) {
     } finally {
       // The lease is held for one action, not for the session. Leaving it HELD
       // between calls made the next stray pointer movement over the page look like
-      // a takeover, and the following call was refused with LEASE_LOST — measured
+      // a takeover, and the following call was refused with LEASE_LOST - measured
       // at click 1 of a 100-click run, with the pointer 700+ px away and no action
       // in flight. A failed action is covered too: this runs on the error path.
       await lease.release().catch(() => {});
@@ -1462,8 +1512,8 @@ function leasedTool(name, fn) {
  *
  * The overlay classifies input by "is an action in flight" rather than by a
  * timing window, because a pointerdown can cross service-worker → content-script
- * IPC later than any window short enough to be honest. Opening the session here —
- * where the tab id is known and immediately before the input goes out — keeps the
+ * IPC later than any window short enough to be honest. Opening the session here  -
+ * where the tab id is known and immediately before the input goes out - keeps the
  * declaration in one place per action instead of scattering it through the
  * detector.
  */
@@ -1479,6 +1529,7 @@ async function withAction(tabId, fn) {
 globalThis.__agentShell = {
   // read / inspect
   tabsList,
+  releaseTarget,
   pageFrames,
   status,
   log: readLog,

@@ -1,7 +1,7 @@
 // Minimal PNG decode, for assertions about pixels.
 //
-// A screenshot claim can only be checked against pixels. The alternative — reading
-// back the overlay's own DOM state — proves what the extension set, not what the
+// A screenshot claim can only be checked against pixels. The alternative - reading
+// back the overlay's own DOM state - proves what the extension set, not what the
 // image contains, and those are exactly the two things that drifted apart when the
 // overlay started showing up in screenshots.
 //

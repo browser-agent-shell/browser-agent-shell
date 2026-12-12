@@ -1,15 +1,15 @@
 // The overlay belongs to the tab the agent is driving, and to no other.
 //
 // Reported from use, with a screenshot: the person opened a YouTube tab themselves,
-// it was not in the agent group, the agent had no target at all — and the tab still
+// it was not in the agent group, the agent had no target at all - and the tab still
 // carried the border and a badge reading "Agent is controlling this tab".
 //
 // That is the worst kind of wrong, because the whole product promise is that the
 // person can see who is in control. A badge claiming control of a tab nobody is
 // driving makes every other badge untrustworthy.
 //
-// The content script has to be in every tab — there is no way to inject it fast
-// enough at the moment the agent takes one over — so the rule is inverted: it
+// The content script has to be in every tab - there is no way to inject it fast
+// enough at the moment the agent takes one over - so the rule is inverted: it
 // starts invisible, and only the service worker can show it.
 
 import assert from 'node:assert/strict';
@@ -99,4 +99,96 @@ test('G-Ownership 2: the target tab does draw it, and stop() takes it away', asy
   assert.deepEqual(attached, [], `the debugger is still attached after stop: ${JSON.stringify(attached)}`);
 
   console.log('G-Ownership 2:', JSON.stringify({ after: { visible: off.visible }, target: status.target ?? null, attached }));
+});
+
+test('G-Ownership 3: the panel can release a tab without stopping the agent', async (t) => {
+  // Reported from use: "use current tab... sau đó muốn huỷ thì không được, agent
+  // overlay vẫn cứ focus vào current tab đó". There was an entrance and no exit:
+  // pointing the agent at a tab had no inverse except Stop, and Stop also pauses the
+  // session. A mis-click therefore cost the whole session.
+  const fx = await fixture({ html: PAGE, viewport: { width: 1000, height: 700 } });
+  t.after(() => fx.close());
+
+  // Drive the actual buttons, because the complaint was about the actual buttons.
+  const { EXT_ID } = await import('./_harness.mjs');
+  const panel = await fx.env.context.newPage();
+  t.after(() => panel.close().catch(() => {}));
+  await panel.setViewportSize({ width: 380, height: 900 });
+  await panel.goto(`chrome-extension://${EXT_ID}/src/panel.html`, { waitUntil: 'domcontentloaded' });
+  await panel.waitForTimeout(400);
+
+  // The boot default already points the agent somewhere, so start from a clean
+  // slate: whichever control is offered tells the truth about the current state.
+  const initially = await fx.call('status');
+  assert.equal(
+    await panel.isVisible('#release'),
+    Boolean(initially.target),
+    `the controls do not match the state: target=${JSON.stringify(initially.target)}`,
+  );
+  if (initially.target) {
+    await panel.click('#release');
+    await panel.waitForTimeout(600);
+  }
+
+  const empty = await fx.call('status');
+  assert.equal(empty.target ?? null, null, 'released to a clean slate');
+  assert.equal(await panel.isVisible('#release'), false, 'Release is not offered with no target');
+  assert.equal(await panel.isVisible('#use-current'), true, 'Use current tab is always offered');
+
+  // Now adopt, which is the click that started the complaint. Put the page back in
+  // front first: the panel is its own tab in this harness, and "the tab I am looking
+  // at" must be a page the agent can actually drive.
+  await fx.page.bringToFront();
+  await fx.page.waitForTimeout(150);
+  await panel.click('#use-current');
+  await panel.waitForTimeout(600);
+
+  const adopted = (await fx.call('status')).target;
+  assert.ok(adopted?.tabId, `the panel adopted nothing: ${JSON.stringify(adopted)}`);
+  await fx.call('overlay.mount', adopted.tabId);
+  const held = await fx.call('overlay.probe', adopted.tabId);
+  assert.equal(held.visible, true, 'the adopted tab shows the agent');
+  assert.equal(await panel.isVisible('#release'), true, 'Release appears once a tab is held');
+
+  const before = await fx.call('status');
+  assert.equal(before.paused, false, 'and the agent is not paused');
+
+  // Release: the inverse. Nothing about the session changes except the target.
+  await panel.click('#release');
+  await panel.waitForTimeout(700);
+
+  const after = await fx.call('status');
+  assert.equal(after.target ?? null, null, 'the target is cleared');
+  assert.equal(after.paused, false, `release must not pause the agent: ${JSON.stringify(after)}`);
+
+  // `overlay.probe` resolves the target first, so it cannot answer once the target is
+  // gone. Ask the content script directly: that is the only way to see what the page
+  // itself still carries.
+  const gone = await fx.sw.evaluate(
+    async (tabId) => chrome.tabs.sendMessage(tabId, { type: 'agent-probe' }, { frameId: 0 }).catch(() => null),
+    adopted.tabId,
+  );
+  assert.ok(gone, 'the content script must still answer after a release');
+  assert.equal(gone.visible, false, 'the overlay is gone from the released tab');
+  assert.equal(gone.hidden, true, 'and hidden, not merely invisible');
+  const pageSide = await fx.env.context.pages().find((p) => p.url().startsWith(fx.origin))?.evaluate(() => {
+    const el = document.getElementById('__agent_shell_overlay');
+    return el ? getComputedStyle(el).display : 'absent';
+  });
+  assert.ok(['none', 'absent'].includes(pageSide), `the page still lays out the overlay: display=${pageSide}`);
+
+  // The debugger is released too, or Chrome keeps its debugging infobar up over a
+  // tab the agent no longer holds.
+  const attached = await fx.call('debug.attachedTabIds');
+  assert.deepEqual(attached, [], `the debugger is still attached after release: ${JSON.stringify(attached)}`);
+
+  assert.equal(await panel.isVisible('#use-current'), true, 'Use current tab never leaves');
+  assert.equal(await panel.isVisible('#release'), false, 'and Release is gone with nothing held');
+
+  // And the agent still works: point it at a tab again and act.
+  await fx.call('tabsSelect', fx.tabId);
+  const snap = await fx.call('pageSnapshot', { tabId: fx.tabId });
+  assert.ok(snap.outline.length > 0, 'the agent can still read a page after a release');
+
+  console.log('G-Ownership 3:', JSON.stringify({ adopted: adopted.tabId, paused: after.paused }));
 });

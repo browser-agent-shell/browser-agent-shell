@@ -1,4 +1,4 @@
-// Untrusted page content envelope — the prompt-injection boundary.
+// Untrusted page content envelope - the prompt-injection boundary.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isClosedBy, makeTag, wrapUntrusted } from '../../shared/envelope.mjs';

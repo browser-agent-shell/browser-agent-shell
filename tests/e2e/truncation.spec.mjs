@@ -1,9 +1,9 @@
-// G-Truncation — when the walker stops early, the agent must be told.
+// G-Truncation - when the walker stops early, the agent must be told.
 //
 // The dangerous failure is not a slow snapshot. It is a snapshot that looks
 // complete: the agent reads it, concludes the page does not contain something,
 // and reports that to the user. So the gate asserts the notice appears exactly
-// when truncation happens, and does not appear when it does not — a notice on
+// when truncation happens, and does not appear when it does not - a notice on
 // every snapshot would be noise the agent learns to ignore.
 
 import assert from 'node:assert/strict';
@@ -182,7 +182,7 @@ test('G-Truncation: the MCP result carries the notice outside the untrusted enve
     'the truncation notice must not be buried inside the untrusted envelope',
   );
 
-  // A page that fits produces no notice — so the agent does not learn to ignore it.
+  // A page that fits produces no notice - so the agent does not learn to ignore it.
   const full = await daemon.request('tools/call', {
     name: 'page_snapshot',
     arguments: { tabId: fx.tabId, maxNodes: 50000, budgetMs: 8000 },

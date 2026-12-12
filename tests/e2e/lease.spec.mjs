@@ -1,4 +1,4 @@
-// G-Lease — when the user takes the mouse, the agent stops. B2, measured.
+// G-Lease - when the user takes the mouse, the agent stops. B2, measured.
 //
 // The experiment reproduces the one from the plan: the agent drags a long path
 // while a real OS mouse (cliclick, not CDP) moves across the page ten times. The
@@ -10,7 +10,7 @@
 //
 // Then the product claim: within 120 ms of the first human move the lease is
 // YIELDED, no further point is dispatched, nothing the user did gets drawn, and
-// the tool result says aborted — so the agent cannot quietly retry.
+// the tool result says aborted - so the agent cannot quietly retry.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -83,7 +83,7 @@ test('G-Lease: real OS mouse mid-drag aborts the agent within 120 ms', { skip: !
   // Put the window somewhere the OS pointer can actually reach.
   //
   // Measured on this machine: a freshly launched headful window sits at
-  // left:-203, top:-1028 — off the visible desktop. cliclick then moves the real
+  // left:-203, top:-1028 - off the visible desktop. cliclick then moves the real
   // pointer over whatever *is* on screen (usually the person's own Chrome), the
   // test page receives none of it, and the gate fails claiming the product ignored
   // a takeover that never reached it. That was this gate's failure, not a
@@ -138,7 +138,7 @@ test('G-Lease: real OS mouse mid-drag aborts the agent within 120 ms', { skip: !
 
   // ── the delivery itself ────────────────────────────────────────────────────
   // Guards a regression where the overlay read the move as human, built the
-  // message, and `sendMessage` failed — silently, because the only handling was
+  // message, and `sendMessage` failed - silently, because the only handling was
   // `() => void chrome.runtime.lastError`. The lease then stayed HELD while the
   // person was dragging: exactly the failure this file exists to prevent.
   const inputProbe = await fx.call('overlay.probe', fx.tabId);
@@ -177,7 +177,7 @@ test('G-Lease: real OS mouse mid-drag aborts the agent within 120 ms', { skip: !
   // ── the measured signals, re-asserted ──────────────────────────────────────
   assert.ok(observed.seen.some((e) => e.buttons === 1), 'agent drag moves carry buttons: 1');
   assert.ok(observed.seen.some((e) => e.buttons === 0), 'human moves carry buttons: 0');
-  assert.ok(observed.seen.every((e) => e.trusted), 'both sources are trusted — isTrusted is not the signal');
+  assert.ok(observed.seen.every((e) => e.trusted), 'both sources are trusted - isTrusted is not the signal');
 
   // ── the lease state and latency ────────────────────────────────────────────
   assert.equal(state.state, 'YIELDED', `lease should be YIELDED, was ${state.state}`);
@@ -262,8 +262,8 @@ test('G-Lease: an aborted drag never leaves the mouse button pressed', async (t)
 
 test('G-Lease: after the person stops, the agent resumes on its next action', async (t) => {
   // The product decision (chosen by the user): the agent may take control back once
-  // the person has been idle for USER_IDLE_MS. It never resumes mid-stroke — the
-  // drag still aborts — but a later action does continue.
+  // the person has been idle for USER_IDLE_MS. It never resumes mid-stroke - the
+  // drag still aborts - but a later action does continue.
   const fx = await fixture({
     html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>resume</title>
 <style>html,body{margin:0;font:14px system-ui}#b{position:absolute;left:200px;top:200px;width:160px;height:44px}</style>

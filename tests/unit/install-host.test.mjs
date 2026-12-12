@@ -1,5 +1,5 @@
 // Native messaging host manifests: paths, the single allowed extension origin,
-// and the extension id derived from the fixed `key`. Pure data only — the tests
+// and the extension id derived from the fixed `key`. Pure data only - the tests
 // never install anything.
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

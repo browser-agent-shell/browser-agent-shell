@@ -1,4 +1,4 @@
-// G-Tooltip — the overlay names the action the agent is performing.
+// G-Tooltip - the overlay names the action the agent is performing.
 //
 // The user's question this answers: "what is it doing right now?" A cursor that
 // moves says *where*; the tooltip says *what*. It must be true (matches the action
@@ -7,7 +7,7 @@
 //
 // Everything here is measured through the overlay's own probe, not by reading CSS:
 // the overlay lives in a closed shadow root, so its state is only observable
-// through the content script — which is also what the product does.
+// through the content script - which is also what the product does.
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -43,21 +43,21 @@ test('G-Tooltip: each action names itself on the cursor', async (t) => {
   const input = snap.outline.find((i) => i.tag === 'input');
   assert.ok(button && input);
 
-  // Click — the tooltip names the element, because "Click" alone is not specific.
+  // Click - the tooltip names the element, because "Click" alone is not specific.
   await fx.call('pageClick', { tabId: fx.tabId, ref: button.ref });
   let tip = (await fx.call('overlay.probe', fx.tabId)).tip;
   assert.equal(tip.shown, true, 'a tooltip is visible right after a click');
   assert.match(tip.text, /^Click "/, `click tooltip should name the element, got "${tip.text}"`);
   assert.match(tip.text, /Press me/, 'and it uses the element name from the page');
 
-  // Type — the count, not the text: the tooltip must never echo what was typed.
+  // Type - the count, not the text: the tooltip must never echo what was typed.
   await fx.call('pageType', { tabId: fx.tabId, ref: input.ref, text: 'super-secret-input' });
   tip = (await fx.call('overlay.probe', fx.tabId)).tip;
   assert.equal(tip.shown, true);
   assert.match(tip.text, /^Type 18 chars$/, `type tooltip should be a count, got "${tip.text}"`);
   assert.doesNotMatch(tip.text, /super-secret/, 'the tooltip must never show the typed text');
 
-  // Scroll — direction and distance.
+  // Scroll - direction and distance.
   await fx.call('pageScroll', { tabId: fx.tabId, x: 400, y: 300, deltaY: 500 });
   tip = (await fx.call('overlay.probe', fx.tabId)).tip;
   assert.equal(tip.shown, true);

@@ -1,7 +1,7 @@
 // Pairing contract: a single-use nonce, HMAC over method+path+body, and a proof
 // the client checks before trusting a response. Hermetic: loopback only.
 //
-// The property that matters is not "the HMAC function works" — it is that a
+// The property that matters is not "the HMAC function works" - it is that a
 // process which grabs the port learns nothing it can reuse: every nonce it sees
 // is spent, every response to a rejected request carries no nonce and no proof,
 // and a nonce from another daemon is worthless here.

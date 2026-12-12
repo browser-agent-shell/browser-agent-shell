@@ -1,4 +1,4 @@
-// G-Truthful — the agent must not be told something happened when it did not.
+// G-Truthful - the agent must not be told something happened when it did not.
 //
 // Four bugs were reported from a real session on a real SPA, and each is a variant
 // of one failure: the tool reported success for something that had not occurred.
@@ -6,7 +6,7 @@
 //   1. page_scroll returned ok:true while the page had not moved a pixel.
 //   2. page_snapshot handed out refs for elements with a 0x0 box at (0,0), so a
 //      click aimed at one went to the top-left corner of the screen.
-//   3. page_get_text read the sidebar first — the agent reasoned about navigation.
+//   3. page_get_text read the sidebar first - the agent reasoned about navigation.
 //   4. the overlay drew the cursor at any coordinate it was given, including empty
 //      background, and reported that position as the cursor's.
 //
@@ -22,7 +22,7 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
      stray 24 px of document overflow let the wheel move the window, and the
      "at the end nothing moves" assertion was measuring that instead. */
   html,body{margin:0;font:14px system-ui;overflow:hidden}
-  /* A layout where the scroll container is a nested div — the case that made a
+  /* A layout where the scroll container is a nested div - the case that made a
      document-level wheel do nothing. */
   #rail{position:absolute;left:0;top:0;width:220px;height:100vh;overflow:auto;background:#f3f4f6}
   #main{position:absolute;left:220px;top:0;right:0;height:100vh;overflow:auto;padding:12px}
@@ -83,7 +83,7 @@ test('G-Truthful 2: nothing unclickable gets a ref', async (t) => {
 
   const snap = await fx.call('pageSnapshot', { tabId: fx.tabId });
   const hidden = snap.outline.find((i) => i.name === 'Hidden button');
-  assert.ok(hidden, 'the hidden button is still reported — the agent should know it exists');
+  assert.ok(hidden, 'the hidden button is still reported - the agent should know it exists');
   assert.equal(hidden.ref, null, 'but with no ref, because a ref means "you can click this"');
   assert.equal(hidden.hidden, true);
 
@@ -159,7 +159,7 @@ test('G-Truthful 4: the cursor is only placed where something exists, and report
 
 test('G-Truthful 1b: a swallowed wheel is reported as a programmatic scroll, not as the wheel', async (t) => {
   // Reported from use: the tool said "scrolled" while the person saw nothing move.
-  // Measured cause: a 500 px wheel produced 8 px of document movement — some handler
+  // Measured cause: a 500 px wheel produced 8 px of document movement - some handler
   // had consumed the rest. Technically true, practically a lie.
   const fx = await fixture({
     html: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>nudge</title>
@@ -179,7 +179,7 @@ test('G-Truthful 1b: a swallowed wheel is reported as a programmatic scroll, not
   t.after(() => fx.close());
 
   const result = await fx.call('pageScroll', { tabId: fx.tabId, x: 500, y: 300, deltaY: 500 });
-  // The wheel is swallowed, so the tool falls back to a real scroll — and must say
+  // The wheel is swallowed, so the tool falls back to a real scroll - and must say
   // that is what it did rather than passing it off as the wheel working.
   assert.equal(result.scrolled, true, `the fallback did scroll: ${JSON.stringify(result)}`);
   assert.equal(result.via, 'programmatic', `via was ${result.via}`);

@@ -1,7 +1,7 @@
 // Input dispatch at the browser layer, through chrome.debugger.
 //
 // Rules that are not negotiable (phase 01 T01.2):
-//   * never element.click() — that produces an untrusted event and skips the
+//   * never element.click() - that produces an untrusted event and skips the
 //     browser's real hit testing;
 //   * mouseMoved carries button: 'none' and buttons: 1 only while dragging;
 //   * mouseReleased carries buttons: 0, always;
@@ -66,7 +66,7 @@ export async function click(tabId, { x, y, button = 'left', clickCount = 1, modi
 
 /**
  * Drag through a list of points. Aborts at the first point after the lease is
- * lost and, per T04.4, releases the button before reporting — never leave a
+ * lost and, per T04.4, releases the button before reporting - never leave a
  * mouse pressed.
  */
 export async function drag(tabId, points, { stepDelayMs = 9, onPoint } = {}) {

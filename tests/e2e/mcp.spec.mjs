@@ -321,7 +321,7 @@ test('MCP: the daemon refuses a request with a foreign Origin before checking cr
   assert.equal(body.code, 'FORBIDDEN_ORIGIN');
 
   // A forged Host header (DNS rebinding). fetch() refuses to set Host, so this
-  // goes over a raw socket — which is also what a rebinding attack would do.
+  // goes over a raw socket - which is also what a rebinding attack would do.
   const forged = await new Promise((resolve) => {
     const sock = net.connect(daemon.port, '127.0.0.1', () => {
       sock.write('GET /health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n');
@@ -399,7 +399,7 @@ test('MCP: the panel Pause reaches the daemon, so a wedged extension still canno
   assert.equal(refused.result?.isError, true, `expected a refusal, got ${JSON.stringify(refused)}`);
   assert.match(refused.result.content[0].text, /PAUSED/);
 
-  // Read tools stay available while paused — a user pausing the agent must still
+  // Read tools stay available while paused - a user pausing the agent must still
   // be able to see what it did.
   const read = await daemon.request('tools/call', { name: 'tabs_list', arguments: {} });
   assert.equal(read.result?.isError, undefined, 'read tools keep working while paused');

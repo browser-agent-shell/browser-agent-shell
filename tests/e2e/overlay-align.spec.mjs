@@ -1,4 +1,4 @@
-// G-Align — the agent cursor must sit exactly on the coordinate it reports.
+// G-Align - the agent cursor must sit exactly on the coordinate it reports.
 //
 // Bug B1 was measured as a constant +2 px on both axes: a 2px border with
 // content-box sizing made the real box 38px while a negative margin still
@@ -6,7 +6,7 @@
 // "something is off" but cannot say "two pixels, both axes".
 //
 // The ring was removed at the user's request. The gate now measures the two
-// remaining anchors — the 3px dot and the cursor glyph's origin — and still
+// remaining anchors - the 3px dot and the cursor glyph's origin - and still
 // asserts, in a self-contained CSS test, that the technique B1 came from is
 // caught. Removing a shape must not remove the proof.
 
@@ -82,7 +82,7 @@ test('G-Align: click anchor and cursor tip match the reported point at 5 points 
         `ripple box is ${probe.ripple.w}×${probe.ripple.h}, expected 14×14`,
       );
       // The ring is gone, and must stay gone: it was the shape that made B1
-      // visible to the eye and ambiguous to measure. The dot is gone too — the arrow
+      // visible to the eye and ambiguous to measure. The dot is gone too - the arrow
       // tip already marks the point, and a second mark on it looked like a blemish.
       assert.equal(probe.hasRing, false, 'the overlay must not draw a ring around the cursor');
       assert.equal(probe.hasDot, false, 'no permanent dot on the cursor tip');

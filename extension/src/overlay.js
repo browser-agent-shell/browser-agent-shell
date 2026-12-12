@@ -1,4 +1,4 @@
-// Agent overlay — content script (isolated world).
+// Agent overlay - content script (isolated world).
 //
 // The service worker drives this by message, never by Runtime.evaluate: the
 // content script lives in an isolated world, so an evaluate from the background
@@ -14,7 +14,7 @@
 
   // Top frame draws the border and badge; a child frame draws only the cursor and
   // tooltip. Otherwise every iframe on the page gets its own whale-blue rectangle
-  // and the page turns into a grid of frames — accurate, and useless.
+  // and the page turns into a grid of frames - accurate, and useless.
   const isTopFrame = window.top === window;
 
   const host = document.createElement('div');
@@ -41,9 +41,14 @@
   const frame = document.createElement('div');
   frame.className = 'frame';
 
-  // The gradient band that fades inward from the edges. See overlay.css.
+  // One tint that fades inward from the whole outline. A single rect, so there is
+  // one shape and one blur rather than four fades meeting at the corners. See
+  // overlay.css for why the previous two shapes were wrong.
   const veil = document.createElement('div');
   veil.className = 'veil';
+  veil.innerHTML = `<svg width="100%" height="100%" aria-hidden="true" focusable="false">
+      <rect x="0" y="0" width="100%" height="100%" rx="2" ry="2" />
+    </svg>`;
 
   const badge = document.createElement('div');
   badge.className = 'badge';
@@ -91,7 +96,7 @@
    *
    * A hidden overlay has to be hidden in the host, not only inside the shadow root:
    * with the root's contents set to display:none the host still laid out as a
-   * full-viewport element, and a page — or a person reading the DOM — still found an
+   * full-viewport element, and a page - or a person reading the DOM - still found an
    * element sitting over every pixel of a tab the agent had nothing to do with.
    */
   function hostStyle() {
@@ -161,7 +166,7 @@
   // The agent's own events are recognised by the dispatch window: the worker
   // announces each dispatch, and anything arriving outside the window is the
   // user's. A pointermove with buttons === 0 while the agent holds the button
-  // is the user's unconditionally — no CDP dispatch can produce it.
+  // is the user's unconditionally - no CDP dispatch can produce it.
   const AGENT_WINDOW_MS = 80;
   let agentWindowUntil = 0;
   // An explicit action session, opened by the worker before a tool call and
@@ -176,14 +181,14 @@
   let agentPressed = false;
   let agentHolding = false;
   // Where the agent last said it was pointing. An event at (nearly) this spot is
-  // the agent's own, even if it arrives just outside the dispatch window — CDP
+  // the agent's own, even if it arrives just outside the dispatch window - CDP
   // delivers the page event slightly after the command returns.
   const agentAt = { x: -1e6, y: -1e6 };
   const AGENT_POSITION_SLOP_PX = 4;
   // Whether a press from the agent has actually been delivered yet.
   //
   // This is what separates Chrome's press-time artefact from a real takeover. The
-  // artefact — a pointermove with buttons: 0 at the OS cursor position — always
+  // artefact - a pointermove with buttons: 0 at the OS cursor position - always
   // arrives *before* the agent's mousedown is delivered. A person's move during a
   // drag always arrives *after* it. Phase 04 measured the second fact
   // (buttons: 0 while the agent holds buttons: 1 is the user); this flag supplies
@@ -248,7 +253,7 @@
     if (kind === 'pointermove') {
       // Coordinate comparison, not the time window. During a continuous drag the
       // window is open almost all the time, so a time-only rule would swallow
-      // every human move — measured here, not theorised. The agent announces each
+      // every human move - measured here, not theorised. The agent announces each
       // point before dispatching it, so an event at (nearly) that point is the
       // agent's and anything else is the user's, window or no window.
       if (nearAgent(ev)) return 'agent';
@@ -263,7 +268,7 @@
     }
     if (kind === 'pointerdown' || kind === 'pointerup') {
       // Measured: isTrusted is true for both sources, so it cannot be used. Two
-      // usable signals instead — the dispatch window, and the fact that a press
+      // usable signals instead - the dispatch window, and the fact that a press
       // or release landing where the agent just said its cursor is belongs to the
       // agent. A drag's release happens hundreds of milliseconds after the press,
       // well outside any window, so the coordinate check is what makes drags work
@@ -370,7 +375,7 @@
     hasCommanded = true;
     agentAt.x = x;
     agentAt.y = y;
-    // `Number.isFinite('glide')` is false — a string mode silently did nothing
+    // `Number.isFinite('glide')` is false - a string mode silently did nothing
     // until this was a type check.
     if (typeof nextMode === 'string' && MODES.has(nextMode)) mode = nextMode;
     target.x = x;
@@ -635,7 +640,7 @@
   function measure() {
     // Force a style flush before reading computed styles. Measured: a probe taken
     // in the same task that adopted the stylesheet reported `badgeBg:
-    // rgba(0,0,0,0)` while the next probe returned the real colour — the sheet had
+    // rgba(0,0,0,0)` while the next probe returned the real colour - the sheet had
     // been inserted but not yet applied to a closed shadow tree. Reading a layout
     // property flushes it.
     void rootEl.offsetHeight;
@@ -668,7 +673,7 @@
       cursor: cursorBox,
       // The ripple is centred on the reported point while it animates, so it is the
       // measurable anchor the dot used to be. After it fades, offset reads 0 because
-      // the element is still centred there — scale does not move its centre.
+      // the element is still centred there - scale does not move its centre.
       rippleOffset: { dx: +(rippleBox.cx - target.x).toFixed(3), dy: +(rippleBox.cy - target.y).toFixed(3) },
       cursorOrigin: { x: +(cursorBox.x - target.x).toFixed(3), y: +(cursorBox.y - target.y).toFixed(3) },
       hasDot: Boolean(rootEl.querySelector('.dot')),
@@ -717,7 +722,16 @@
       veil: {
         present: Boolean(rootEl.querySelector('.veil')),
         box: box(veil),
-        background: getComputedStyle(veil).backgroundImage.slice(0, 120),
+        // One shape: a single stroked rect with a blur, not a stack of gradients.
+        shapes: rootEl.querySelectorAll('.veil rect').length,
+        stroke: (() => {
+          const rect = rootEl.querySelector('.veil rect');
+          return rect ? getComputedStyle(rect).stroke : null;
+        })(),
+        blur: (() => {
+          const rect = rootEl.querySelector('.veil rect');
+          return rect ? getComputedStyle(rect).filter : null;
+        })(),
         animation: getComputedStyle(veil).animationName,
         opacity: getComputedStyle(veil).opacity,
       },
@@ -765,7 +779,7 @@
         // Receiving a cursor command is itself the proof that this tab is the
         // agent's: only the worker sends this message, and the worker only sends it
         // to the tab it resolved as the target. So the overlay may show itself here
-        // without asking — otherwise a real action on a freshly loaded tab would
+        // without asking - otherwise a real action on a freshly loaded tab would
         // move an invisible cursor.
         setVisible(true);
         mount();
@@ -811,7 +825,7 @@
         adoptCss(msg.css);
         // The worker is the only authority on whether this tab is the agent's.
         // Absent a `visible` field, keep the current visibility rather than
-        // guessing — an older worker must not make the overlay reappear.
+        // guessing - an older worker must not make the overlay reappear.
         if (msg.visible !== undefined) setVisible(msg.visible === true);
         // Watching for human input is opt-in, per action. If a freshly loaded
         // page activated it, the user's first ordinary mouse move would look like
@@ -832,7 +846,7 @@
         rootEl.dataset.suppressed = msg.hidden === false ? '0' : '1';
         // Answer only after the compositor has had a chance to drop the paint.
         // Setting the attribute is not the same as the pixels being gone, and the
-        // caller captures as soon as this reply lands — so a reply on the next
+        // caller captures as soon as this reply lands - so a reply on the next
         // frame is the difference between "hidden" and "hidden most of the time".
         const state = rootEl.dataset.suppressed === '1';
         requestAnimationFrame(() => requestAnimationFrame(() => reply({ ok: true, suppressed: state })));
@@ -857,7 +871,7 @@
         setVisible(true);
         // A tab that loaded before the agent pointed at it starts out
         // "disconnected" (nothing was drawing). Mounting it is the worker saying
-        // the agent is here now, so that stale state has to go — otherwise a live
+        // the agent is here now, so that stale state has to go - otherwise a live
         // cursor would be drawn in the red "agent is gone" colour.
         if (rootEl.dataset.state === 'disconnected') setState('running');
         mount();

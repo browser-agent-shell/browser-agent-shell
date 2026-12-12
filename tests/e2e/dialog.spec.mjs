@@ -1,9 +1,9 @@
-// G-Dialog — a page's confirm() must never silently answer "no".
+// G-Dialog - a page's confirm() must never silently answer "no".
 //
 // The premise this gate was written against was wrong, and the measurement is the
 // interesting part (see extension/src/dialog.js for the full note):
 //
-//   * a dialog does NOT freeze the page while chrome.debugger is attached —
+//   * a dialog does NOT freeze the page while chrome.debugger is attached -
 //     verified by clicking a second button immediately afterwards and watching the
 //     page's counter go 0 → 1;
 //   * Chrome dismisses the dialog itself ~13 ms later, and the page sees
@@ -102,7 +102,7 @@ test('G-Dialog: an unarmed confirm is auto-dismissed, and the agent can see that
   );
 });
 
-test('G-Dialog: the page is not frozen — an action right after the dialog still lands', async (t) => {
+test('G-Dialog: the page is not frozen - an action right after the dialog still lands', async (t) => {
   const { fx, button } = await setup(t);
 
   await fx.call('pageClick', { tabId: fx.tabId, ref: button('Ask to erase').ref });
@@ -111,7 +111,7 @@ test('G-Dialog: the page is not frozen — an action right after the dialog stil
   await fx.call('pageClick', { tabId: fx.tabId, ref: button('Free').ref });
   const elapsed = Date.now() - started;
 
-  assert.ok(elapsed < 3000, `the follow-up click took ${elapsed} ms — it should not be blocked`);
+  assert.ok(elapsed < 3000, `the follow-up click took ${elapsed} ms - it should not be blocked`);
   assert.match(await pageText(fx), /free clicks: 1/, 'the follow-up click reached the page');
 
   // This is the measured fact that replaced the original premise: a dialog does
@@ -143,7 +143,7 @@ test('G-Dialog: arming accept makes the page see true, and asks the user first',
   assert.match(
     await pageText(fx),
     /confirm returned: true/,
-    'with intent armed, the page must see true — this is the capability the whole tool exists for',
+    'with intent armed, the page must see true - this is the capability the whole tool exists for',
   );
 
   const status = await fx.call('pageDialog', { tabId: fx.tabId, action: 'status' });
@@ -210,7 +210,7 @@ test('G-Dialog: alert and prompt are recognised by kind, and a prompt can be ans
   assert.match(await pageText(fx), /alert returned/, 'the page continued past the alert');
 
   // prompt: armed with text, the page receives exactly that text. Arming accept is
-  // submit-shaped, so it needs the user's confirmation first — the same rule as
+  // submit-shaped, so it needs the user's confirmation first - the same rule as
   // everywhere else.
   const armPromise = fx.call('pageDialog', { tabId: fx.tabId, action: 'arm', accept: true, promptText: 'Ada' });
   await fx.page.waitForTimeout(200);

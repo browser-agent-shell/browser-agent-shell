@@ -177,7 +177,7 @@ test('installer: the manifest points at a shim, and the shim runs with a minimal
   // The bug this pins, measured on this machine: Chrome is a GUI app and launches
   // the host with the minimal PATH launchd gives it. With `#!/usr/bin/env node` and
   // node installed through nvm, the host died instantly and Chrome reported only
-  // "Native host has exited" — no reason at all.
+  // "Native host has exited" - no reason at all.
   const home = tempHome();
   const { execFileSync } = await import('node:child_process');
 
@@ -218,7 +218,7 @@ test('installer: the manifest points at a shim, and the shim runs with a minimal
 
 test('session publishing: only the real daemon writes the session file', async () => {
   // The bug this pins: the guard compared the bound port to defaultPort(), which
-  // reads AGENT_SHELL_PORT — so a test with a random port compared equal to itself,
+  // reads AGENT_SHELL_PORT - so a test with a random port compared equal to itself,
   // published, then deleted the live daemon's session file on exit. Running the
   // gate suite repeatedly knocked the real extension off its bridge.
   const home = tempHome();

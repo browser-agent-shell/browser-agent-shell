@@ -1,6 +1,6 @@
 // DOM walker. Runs inside the page through chrome.scripting.executeScript, so it
 // must be fully self-contained: no imports, no closures over module scope. That
-// is also its main failure mode — a closure reference throws at injection time
+// is also its main failure mode - a closure reference throws at injection time
 // and the walker must throw, never silently return an empty page.
 //
 // Differences from a checker-style walker, each with a reason:
@@ -150,7 +150,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     if (tag === 'blockquote') return 'blockquote';
     // Anything else that carries text is text. An allowlist of p/span/div made a
     // page built from <section> or <article> elements come back with an empty
-    // outline while diagnostics reported 60 visible nodes — the same failure shape
+    // outline while diagnostics reported 60 visible nodes - the same failure shape
     // as bug B3, one level down. The walk decides what is a container (see
     // `emitsText`); the role only labels it.
     return 'text';
@@ -162,7 +162,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
    * Every ancestor of a paragraph also "contains" that paragraph's text, so
    * emitting all of them produced 24 duplicate rows for one heading during the
    * depth investigation. A container emits only if none of its element children
-   * carry text of their own — the deepest one speaks for the subtree.
+   * carry text of their own - the deepest one speaks for the subtree.
    */
   function emitsText(el) {
     for (const child of el.children) {
@@ -171,7 +171,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     return true;
   }
 
-  // Facts only — the sensitive decision is made in the service worker by
+  // Facts only - the sensitive decision is made in the service worker by
   // sensitive.js, so the predicate has exactly one implementation to test.
   function formFacts(el) {
     const tag = el.tagName?.toLowerCase();
@@ -208,7 +208,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
   //
   // Input.dispatchMouseEvent takes coordinates in the TOP frame's viewport, but
   // getBoundingClientRect() inside an iframe is relative to that iframe. Adding the
-  // offsets here — once, as the walk passes through each frame — means every box
+  // offsets here - once, as the walk passes through each frame - means every box
   // that leaves the walker is already in the coordinate system the click will use.
   // Doing it anywhere else (in the caller, per tool) is how "the cursor is in one
   // place and the click happens in another" happens.
@@ -253,7 +253,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
    * Visibility, decided by layout first.
    *
    * Measured on canva.com: checkVisibility({checkOpacity, checkVisibilityCSS})
-   * says false for 64 interactive elements that have a real box on screen — it
+   * says false for 64 interactive elements that have a real box on screen - it
    * treats content-visibility:auto containers as invisible. Trusting it first
    * marked most of that page "hidden". A zero-size box is the signal that does
    * hold up; checkVisibility is kept only as a secondary hint for opacity.
@@ -346,7 +346,7 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
       // An element with no box, or one CSS hides, cannot be clicked: a ref for it
       // sends the agent to (0,0). Measured on a real page: 14 refs reporting
       // 0x0 at (0,0), all of them the collapsed sidebar's buttons. They still go
-      // in the outline — the agent should know they exist — but without a ref, and
+      // in the outline - the agent should know they exist - but without a ref, and
       // flagged, so a click is impossible rather than wrong.
       const clickable = vis.visible && !(child.getAttribute?.('aria-disabled') === 'true');
       if (isInteractive) {
@@ -519,13 +519,13 @@ export function resolveRef({ ref, documentId = '' } = {}) {
   // Scroll the element into view if it is not fully inside the viewport.
   //
   // Input.dispatchMouseEvent takes viewport coordinates, so a click at the centre
-  // of an element below the fold lands on nothing — and it lands on nothing
+  // of an element below the fold lands on nothing - and it lands on nothing
   // *silently*, which is worse: the tool reports success. Measured headless (where
   // the window is small) as fields at y=531 in a 413px viewport with
   // elementFromPoint() returning null. Scrolling here keeps the contract "click
   // the element at this ref" true regardless of where the page happens to be
   // scrolled to.
-  // "Outside" has to be judged against the viewport the rect was measured in —
+  // "Outside" has to be judged against the viewport the rect was measured in -
   // the element's own frame. Comparing an iframe-local rect against the top
   // window's height is a category error, and it made a button 30 px inside a
   // 140 px-tall frame look like it was off-screen.
@@ -568,7 +568,7 @@ export function resolveRef({ ref, documentId = '' } = {}) {
   }
 
   // Everything below is in top-frame viewport coordinates, so inViewport is judged
-  // against the top frame's viewport — which is what a click will use.
+  // against the top frame's viewport - which is what a click will use.
   const toTop = (v) => +(v + frameOffset.x).toFixed(2);
   const toTopY = (v) => +(v + frameOffset.y).toFixed(2);
   const topX = toTop(r.x);
@@ -664,7 +664,7 @@ export function invalidateRefs() {
  * is dispatched by the caller between them, so "before" has to be captured before
  * that dispatch. An earlier version dispatched the wheel inside this function and
  * then couldn't tell whether the movement came from the wheel or from its own
- * programmatic fallback — and reported `scrolled: true` for either.
+ * programmatic fallback - and reported `scrolled: true` for either.
  *
  *   scrollSnapshot()  → a token the caller passes back
  *   scrollApply(...)  → what actually moved, and by which mechanism
@@ -676,7 +676,7 @@ export function invalidateRefs() {
  * Self-contained, like every injected function: executeScript serialises the
  * function and drops module scope, so a helper call throws "scrollState is not
  * defined" inside the page. That surfaced one layer up as
- * `verification-unavailable` — the tool reporting that it could not check, on every
+ * `verification-unavailable` - the tool reporting that it could not check, on every
  * page.
  */
 export function scrollSnapshot() {
@@ -719,10 +719,10 @@ export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {})
 
   const requestedMagnitude = Math.max(Math.abs(deltaY), Math.abs(deltaX), 1);
   // A scroll only counts if a person would see it. Measured: a 500 px wheel moved a
-  // real page by 8 px because a handler had consumed the rest — true, and useless to
+  // real page by 8 px because a handler had consumed the rest - true, and useless to
   // report as success.
   //
-  // 20 px, flat — not a proportion of the request. A proportion punishes an honest
+  // 20 px, flat - not a proportion of the request. A proportion punishes an honest
   // partial scroll: a page with 100 px left that gives you 100 of the 400 you asked
   // for did move, visibly, and must not be reported as "did not scroll".
   const minimum = Math.min(20, requestedMagnitude);

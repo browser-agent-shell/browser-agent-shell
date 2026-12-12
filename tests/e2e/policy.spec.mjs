@@ -1,4 +1,4 @@
-// G-Policy — the "stop asking me" setting, and exactly what it does not turn off.
+// G-Policy - the "stop asking me" setting, and exactly what it does not turn off.
 //
 // Two separate annoyances, deliberately separate switches:
 //   * per-site grant prompts → auto-allow for the session (still listed, still

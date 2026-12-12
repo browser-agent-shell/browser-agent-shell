@@ -4,7 +4,7 @@
 // extension declares host_permissions: ["<all_urls>"] because chrome.debugger and
 // chrome.scripting need it to touch any tab at all. Chrome therefore reports
 // every origin as already granted, and chrome.permissions.request({origins}) is a
-// no-op — verified, not assumed. The grant recorded here is an additional gate the
+// no-op - verified, not assumed. The grant recorded here is an additional gate the
 // extension enforces itself, on top of the Chrome permission. Revoking it blocks
 // the agent immediately; it does not and cannot reduce the Chrome permission
 // without breaking the extension.
@@ -12,7 +12,7 @@
 import { ERR, ShellError, STORAGE } from './const.js';
 import { push } from './log.js';
 // Static import: a dynamic `import()` is disallowed inside a service worker, and
-// the failure was a TypeError at the moment of the first ungranted origin — which
+// the failure was a TypeError at the moment of the first ungranted origin - which
 // looked like "the origin gate is broken" rather than "this module cannot load".
 import { read as readPolicy } from './policy.js';
 
@@ -91,7 +91,7 @@ export async function requireGrant(origin) {
   if (await hasGrant(origin)) return { ok: true, origin };
 
   // Session policy: grant on first touch instead of interrupting. Still recorded,
-  // still listed under Sites, still revocable — only the prompt is skipped.
+  // still listed under Sites, still revocable - only the prompt is skipped.
   const { originAutoAllow } = await readPolicy();
   if (originAutoAllow) {
     await grant(origin, { scope: 'session' });

@@ -1,16 +1,16 @@
-/* Agent overlay — whale blue.
+/* Agent overlay - whale blue.
  *
  * Two rules that exist because of a measured bug (B1, 2px offset on both axes):
  *   1. box-sizing: border-box on every bordered part. With content-box, a 2px
  *      border grows the real box by 4px while any centring offset stays based on
  *      the declared width, so a bordered element ends up centred 2px right and
  *      2px down. (That bug was found on a 34px ring, since removed in favour of
- *      the cursor glyph — the rule still guards the frame.)
+ *      the cursor glyph - the rule still guards the frame.)
  *   2. No negative margins. Centring is done with translate(-50%, -50%), which
  *      is defined against the element's own border box, so it cannot drift.
  *
- * The cursor is anchored at its tip: translate3d(x, y) puts the glyph's (0,0) —
- * the arrow point — exactly on the reported click coordinate.
+ * The cursor is anchored at its tip: translate3d(x, y) puts the glyph's (0,0)  -
+ * the arrow point - exactly on the reported click coordinate.
  */
 
 :host {
@@ -30,13 +30,8 @@
   /* The veil is the "the agent is working here" tint. 0.17 alpha over 44 px was
    * too faint to notice on a bright page, which is why it was reported as missing
    * even though the rule was already there. */
-  --veil: rgba(12, 92, 140, 0.13);
-  --veil-edge: rgba(12, 92, 140, 0.30);
-  --veil-depth: 88px;
-  /* Corners are covered by both an edge band and a side band unless the bands are
-   * laid out to exclude them. This is the size of the two bands that are not
-   * full-height: viewport minus the top and bottom strips. */
-  --veil-span: calc(100% - (var(--veil-depth) * 2));
+  --veil-stroke: rgba(12, 92, 140, 0.62);
+  --veil-blur: 26px;
   --frame-opacity: 1;
 }
 
@@ -59,42 +54,42 @@
   transition: opacity 0.18s ease, border-color 0.18s ease;
 }
 
-/* The veil: a coloured band that fades inward from each edge.
+/* The veil: one tint that fades inward from the whole outline, including corners.
  *
- * Four gradients in one element, each confined to its own strip by background-size
- * and background-position. An earlier version let all four span the whole viewport,
- * which stacked their alpha in the corners and along the top edge — measured from a
- * screenshot as bands more than twice as dark as intended, with a hard vertical seam
- * where one gradient's 14% stop met another's. Two mistakes there: overlapping
- * layers, and a colour stop in the middle of a fade.
+ * Three attempts, each wrong in a way worth recording:
  *
- * Now: no overlap (the side bands skip the top and bottom strips), and each fade is
- * pure edge→transparent, so there is no stop to cut a line across the page.
+ *   1. Four full-viewport gradients. Their alpha summed in the corners: bands more
+ *      than twice as dark as intended, with hard seams.
+ *   2. Four gradients confined to separate strips. No overlap, but still four fades
+ *      along four different axes, so each corner bends where one strip's fade meets
+ *      another's. Visible as a diagonal crease the moment you look for it.
+ *   3. This: a single rounded-rect stroke with a blur. It is one shape, so there is
+ *      nothing to sum and no axis to bend. The blur is symmetric, so the fade is the
+ *      same distance inward from every edge and every corner.
  *
- * It sits above the page and below the cursor, so it never intercepts a hit test
+ * filter: blur on an SVG is the only place a real isotropic blur is available in a
+ * page; a CSS box-shadow this large looks similar but blurs the border line itself,
+ * and the border is what tells you where the page ends.
+ *
+ * It sits above the page and below the cursor, so it never takes a hit test
  * (pointer-events: none) and never covers the thing being pointed at. */
 .veil {
   position: fixed;
   inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
   pointer-events: none;
   z-index: 2147483645;
-  background-image:
-    linear-gradient(to bottom, var(--veil-edge), transparent),
-    linear-gradient(to top, var(--veil-edge), transparent),
-    linear-gradient(to right, var(--veil-edge), transparent),
-    linear-gradient(to left, var(--veil-edge), transparent);
-  background-repeat: no-repeat;
-  background-size:
-    100% var(--veil-depth),
-    100% var(--veil-depth),
-    var(--veil-depth) var(--veil-span),
-    var(--veil-depth) var(--veil-span);
-  background-position:
-    top left,
-    bottom left,
-    left var(--veil-depth),
-    right var(--veil-depth);
-  opacity: 1;
+  overflow: visible;
+}
+
+.veil rect {
+  fill: none;
+  stroke: var(--veil-stroke);
+  /* The stroke is centred on the outline, so half of it lands outside the viewport
+   * and is clipped; the visible half plus the blur is the fade. */
+  stroke-width: 2;
+  filter: blur(var(--veil-blur));
 }
 
 /* Only a working agent breathes.
@@ -157,11 +152,11 @@
 
 /* Click ripple: the press feedback, instead of a permanent dot.
  *
- * The dot sat exactly on the arrow's tip and read as an artifact — the tip already
+ * The dot sat exactly on the arrow's tip and read as an artifact - the tip already
  * marks the point, so a second mark on top of it looks like a blemish. A ripple
  * says the same thing at the only moment it matters: the agent is pressing *now*.
  *
- * It is positioned like the dot was — centred on the reported coordinate — so it
+ * It is positioned like the dot was - centred on the reported coordinate - so it
  * still proves where the click lands, just briefly. */
 .ripple {
   position: fixed;
@@ -221,7 +216,7 @@
   height: 22px;
 }
 
-/* Action tooltip — what the agent is doing, attached to the cursor.
+/* Action tooltip - what the agent is doing, attached to the cursor.
  *
  * Placed below-right of the contact point so it never covers the thing being
  * acted on, and flipped up when the point is near the bottom edge. It is
@@ -272,7 +267,7 @@
 }
 
 /* A child frame draws nothing. Every visual lives in the top frame, because the
- * coordinates the product uses are top-frame viewport coordinates — drawing the
+ * coordinates the product uses are top-frame viewport coordinates - drawing the
  * cursor at (x, y) inside an iframe would place it at the wrong spot on screen.
  * Child frames exist for one reason: hearing the person's input so the lease can
  * yield (see overlay.js). */
@@ -306,16 +301,14 @@
   --stroke: #B45309;
   --glow: rgba(180, 83, 9, 0.17);
   --soft: rgba(180, 83, 9, 0.42);
-  --veil: rgba(180, 83, 9, 0.13);
-  --veil-edge: rgba(180, 83, 9, 0.30);
+  --veil-stroke: rgba(180, 83, 9, 0.62);
 }
 
 .root[data-state="paused"] {
   --stroke: #6B7280;
   --glow: rgba(107, 114, 128, 0.17);
   --soft: rgba(107, 114, 128, 0.42);
-  --veil: rgba(107, 114, 128, 0.10);
-  --veil-edge: rgba(107, 114, 128, 0.24);
+  --veil-stroke: rgba(107, 114, 128, 0.5);
   --frame-opacity: 0.75;
 }
 
@@ -323,11 +316,10 @@
   --stroke: #B91C1C;
   --glow: rgba(185, 28, 28, 0.17);
   --soft: rgba(185, 28, 28, 0.42);
-  --veil: rgba(185, 28, 28, 0.10);
-  --veil-edge: rgba(185, 28, 28, 0.24);
+  --veil-stroke: rgba(185, 28, 28, 0.5);
 }
 
-/* Disconnected means the agent is gone, so its tint goes with it — a red wash over
+/* Disconnected means the agent is gone, so its tint goes with it - a red wash over
  * the page would be a standing accusation about a tab nobody is driving. */
 .root[data-state="disconnected"] .veil {
   display: none;
@@ -343,7 +335,7 @@
 /* Screenshots must show the page, not our paint.
  *
  * The overlay is real DOM in the page, so a CDP screenshot of the page captures it
- * too — the agent would be reasoning about its own border and tint as if they were
+ * too - the agent would be reasoning about its own border and tint as if they were
  * page content. This attribute hides everything for exactly as long as one capture
  * takes. */
 .root[data-suppressed="1"] {

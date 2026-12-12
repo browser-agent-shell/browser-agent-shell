@@ -1,4 +1,4 @@
-// `find` — resolve a name or role to refs, without snapshotting the whole page.
+// `find` - resolve a name or role to refs, without snapshotting the whole page.
 //
 // Why this exists: on a page with 2400 nodes, page_snapshot returns hundreds of
 // rows and the agent must read all of them to find one button. `find` answers the
@@ -9,7 +9,7 @@
 // page, so it must be self-contained (no imports, no closures).
 
 export function findElements({ query = '', role = '', limit = 20, includeHidden = false, documentId = '' } = {}) {
-  // `find` must work without a prior snapshot — that is the whole point of not
+  // `find` must work without a prior snapshot - that is the whole point of not
   // reading the whole page. The ref store is created here if it does not exist,
   // and shares the same map `page_click` resolves against, so a ref from `find` is
   // usable immediately.
@@ -78,7 +78,7 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
     const cs = getComputedStyle(el);
     if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
 
-    // The `visually-hidden` idiom: a real but deliberately unusable box — 1×1,
+    // The `visually-hidden` idiom: a real but deliberately unusable box - 1×1,
     // clipped, or pushed off-screen. Those are the elements a person cannot see,
     // and they are what `includeHidden` exists for.
     if (r.width <= 1 || r.height <= 1) return false;
@@ -88,7 +88,7 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
     // Deliberately NOT an elementFromPoint hit test: an element below the fold is
     // perfectly visible and clickable (page_click scrolls to it), but there is no
     // point inside the viewport that hits it. Using elementFromPoint here marked
-    // every off-screen button as hidden — measured on a page whose buttons sat at
+    // every off-screen button as hidden - measured on a page whose buttons sat at
     // y=460 in a 413 px-tall test window.
     return true;
   }
@@ -172,7 +172,7 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
  * Self-contained on purpose: this is injected into the page by
  * chrome.scripting.executeScript, which serialises the function and drops every
  * reference to module scope. A call to a module-level helper throws
- * "contentRoot is not defined" inside the page — which surfaced as
+ * "contentRoot is not defined" inside the page - which surfaced as
  * "Cannot read properties of null (reading 'text')" one layer up.
  */
 export function pageText({ maxChars = 20000 } = {}) {
@@ -202,7 +202,7 @@ export function pageText({ maxChars = 20000 } = {}) {
   if (!clone) return { text: '', totalChars: 0, truncated: false };
   for (const junk of clone.querySelectorAll('script,style,noscript,svg,template,iframe')) junk.remove();
   // Form controls are replaced by their labels: a value must never be read, and
-  // innerText of the original would not include it anyway — but the clone makes
+  // innerText of the original would not include it anyway - but the clone makes
   // that a property of the code rather than of innerText's behaviour.
   for (const control of clone.querySelectorAll('input,textarea,select')) {
     const label = control.getAttribute('aria-label') ?? control.getAttribute('placeholder') ?? '';

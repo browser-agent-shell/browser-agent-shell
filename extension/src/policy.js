@@ -15,7 +15,7 @@
 //                    'always'  ask every time.
 //                    Default is 'never' at the owner's request. It is a real trade:
 //                    a click that sends, pays or deletes runs without a prompt.
-//                    The hard refusals are unaffected — sensitive fields, ungranted
+//                    The hard refusals are unaffected - sensitive fields, ungranted
 //                    origins in strict mode, and tab ownership are never prompts.
 //
 // Stored in chrome.storage.session, so closing Chrome resets both. A policy that
