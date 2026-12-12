@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Native messaging host — how the extension learns where the daemon is, without
+// Native messaging host - how the extension learns where the daemon is, without
 // anyone typing a secret.
 //
 // Chrome starts this process when the extension calls
@@ -13,7 +13,7 @@
 // Strictly one message per request; stdin closing means Chrome is done with us.
 //
 // Rules that this file must not break:
-//   * nothing but framed messages on stdout — a stray console.log corrupts the
+//   * nothing but framed messages on stdout - a stray console.log corrupts the
 //     channel and Chrome kills the host;
 //   * never print the secret to stderr either, because stderr ends up in Chrome's
 //     own logs;
@@ -21,6 +21,9 @@
 //     stale port that will fail confusingly later.
 
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readSession, isAlive, sessionPath } from './session.mjs';
 
 const MAX_MESSAGE_BYTES = 1024 * 1024;
@@ -89,7 +92,7 @@ function describeSession(session) {
   };
 }
 
-function answer(request) {
+async function answer(request) {
   const type = request?.type ?? 'config';
   if (type === 'ping') return { ok: true, pong: true, session: sessionPath() };
 
@@ -98,31 +101,90 @@ function answer(request) {
   }
 
   const session = readSession();
-  if (!session) {
+  if (session && isAlive(session)) return describeSession(session);
+
+  // No daemon, or a stale session file. Start one.
+  //
+  // This host is the only program Chrome can launch, so it is the only thing that
+  // can start the daemon without the person opening a terminal. Without this, "brew
+  // install" left them with an extension that said "no agent connected" and no clue
+  // that a second program had to be run by hand - reported exactly that way.
+  // Tests run this host with a temporary HOME and must not leave daemons behind on
+  // the real machine, so they turn the auto-start off and check the refusal text.
+  const autostart = process.env.CAS_NO_AUTOSTART !== '1';
+  const started = autostart ? startDaemonProcess() : { ok: false, message: 'auto-start is off in this environment' };
+  if (!started.ok) {
     return {
       ok: false,
-      code: 'DAEMON_NOT_RUNNING',
+      code: session ? 'DAEMON_STALE' : 'DAEMON_NOT_RUNNING',
       message:
-        'No daemon session file. Start the daemon (npm run daemon) and try again; ' +
-        `expected ${sessionPath()}.`,
+        `${session ? 'The recorded daemon is no longer running' : 'No daemon is running'} and it ` +
+        `could not be started (${started.message}). Expected ${sessionPath()}. ` +
+        'Start it once by hand: chrome-agent-shell',
     };
   }
-  if (!isAlive(session)) {
-    return {
-      ok: false,
-      code: 'DAEMON_STALE',
-      message: 'The recorded daemon is no longer running. Restart it; the session file is left over.',
-    };
+
+  // The daemon writes the session file once the bridge is listening. Waiting here
+  // rather than telling the extension to retry keeps the failure in one place: by
+  // the time this host answers, either the daemon is usable or the reason is known.
+  const deadline = Date.now() + 8000;
+  while (Date.now() < deadline) {
+    const fresh = readSession();
+    if (fresh && isAlive(fresh)) return { ...describeSession(fresh), started: true };
+    await new Promise((resolve) => setTimeout(resolve, 120));
   }
-  return describeSession(session);
+  return {
+    ok: false,
+    code: 'DAEMON_SLOW',
+    message: 'The daemon was started but did not publish a session file within 8 seconds.',
+  };
 }
 
-function main() {
+/**
+ * Launch the daemon detached, in bridge-only mode.
+ *
+ * `--serve` and not the stdio mode: this process has no MCP client to read from, and
+ * stdin here is Chrome's message pipe, which closes as soon as the host answers. In
+ * stdio mode the daemon would exit the instant it started.
+ *
+ * The Node binary is `process.execPath`, which is the interpreter Chrome is already
+ * running this file with, so there is no PATH guessing and no dependence on nvm.
+ */
+function startDaemonProcess() {
+  try {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const entry = path.join(here, 'mcp', 'server.mjs');
+    if (!fs.existsSync(entry)) {
+      return { ok: false, message: `the daemon entry point is missing at ${entry}` };
+    }
+    const child = spawn(process.execPath, [entry, '--serve'], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, CAS_DAEMON_DETACHED: '1' },
+    });
+    child.unref();
+    return { ok: true, pid: child.pid };
+  } catch (err) {
+    return { ok: false, message: String(err?.message ?? err) };
+  }
+}
+
+
+async function main() {
   const request = readMessage();
   // A host started by Chrome always gets a message; if not, answer the safest thing
   // rather than hanging (Chrome would show the host as failed with no reason).
-  writeMessage(answer(request ?? { type: 'config' }));
+  writeMessage(await answer(request ?? { type: 'config' }));
   process.exit(0);
 }
 
-main();
+main().catch((err) => {
+  // Chrome shows only "native host has exited" when this process dies silently, so
+  // the reason has to go out as a framed answer, not to stderr.
+  try {
+    writeMessage({ ok: false, code: 'HOST_ERROR', message: String(err?.message ?? err).slice(0, 300) });
+  } catch {
+    /* stdout already gone */
+  }
+  process.exit(1);
+});

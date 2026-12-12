@@ -335,3 +335,33 @@ test('G-PanelStyle: the icon set ships at every size, in one colour, legible at 
 
   console.log('G-PanelStyle icon:', JSON.stringify({ inks, onDark: +onDark.toFixed(2), onLight: +onLight.toFixed(2) }));
 });
+
+test('G-PanelStyle: the icon fills its canvas, so it does not look smaller than its neighbours', async (t) => {
+  // Reported from the extensions page: the icon looked smaller than the extension
+  // next to it. Cause was padding, not drawing: at 7% a side the glyph filled 85% of
+  // a 48 px canvas, and Chrome draws every icon in the same 48 px box, so the
+  // difference is visible side by side.
+  const { execFileSync } = await import('node:child_process');
+  const manifest = JSON.parse(fs.readFileSync(path.join(EXT_PATH, 'manifest.json'), 'utf8'));
+
+  for (const [size, fill] of [['48', 0.9], ['128', 0.9], ['32', 0.85], ['16', 0.85]]) {
+    const file = path.join(EXT_PATH, manifest.icons[size]);
+    const dims = execFileSync('identify', ['-format', '%w %h', file], { encoding: 'utf8' }).trim().split(' ').map(Number);
+
+    // Bounding box of the non-transparent pixels.
+    const glyph = execFileSync(
+      'magick',
+      [file, '-trim', '-format', '%w %h', 'info:'],
+      { encoding: 'utf8' },
+    ).trim().split(' ').map(Number);
+
+    const ratio = Math.max(glyph[0] / dims[0], glyph[1] / dims[1]);
+    assert.ok(
+      ratio >= fill,
+      `icon${size}: the glyph fills ${(ratio * 100).toFixed(0)}% of the canvas, below the ${(fill * 100).toFixed(0)}% floor. ` +
+        'Chrome boxes every icon the same, so a padded one reads as a smaller icon.',
+    );
+  }
+
+  console.log('G-PanelStyle icon fill: ok');
+});

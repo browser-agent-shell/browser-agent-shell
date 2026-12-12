@@ -24,11 +24,14 @@ function tempHome() {
 }
 
 /** Speak the native messaging protocol to the host, exactly as Chrome does. */
-function askHost(hostPath, message, { home } = {}) {
+function askHost(hostPath, message, { home, env } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [hostPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: { ...process.env, HOME: home ?? os.homedir() },
+      // CAS_NO_AUTOSTART keeps a unit test from leaving real daemons on the machine:
+      // the host starts one when the session file is missing, which is right in
+      // production and wrong in a test that uses a throwaway HOME.
+      env: { ...process.env, CAS_NO_AUTOSTART: '1', HOME: home ?? os.homedir(), ...env },
     });
     const body = Buffer.from(JSON.stringify(message));
     const header = Buffer.alloc(4);
@@ -126,7 +129,7 @@ test('host: refuses clearly when no daemon has run', async () => {
   const answer = await askHost(HOST, { type: 'config' }, { home });
   assert.equal(answer.ok, false);
   assert.equal(answer.code, 'DAEMON_NOT_RUNNING');
-  assert.match(answer.message, /npm run daemon/);
+  assert.match(answer.message, /could not be started/);
   assert.equal(answer.secret, undefined, 'a refusal must never carry a secret');
 });
 
@@ -252,4 +255,65 @@ test('session publishing: only the real daemon writes the session file', async (
   assert.ok(optedIn.session, `CAS_PUBLISH_SESSION=1 publishes even on an ephemeral port (stderr: ${optedIn.stderr.slice(-200)})`);
   assert.equal(typeof optedIn.session.port, 'number');
   clearSession(home);
+});
+
+// The daemon used to exit the moment stdin closed, which made it impossible to run
+// in the background: stdin is /dev/null there, /dev/null ends immediately, and the
+// process was gone before it finished writing its session file. Measured while
+// trying to run it detached, three times, each time believing the previous attempt
+// had started something.
+//
+// `--serve` is the mode for that case. This test is about the property, not the
+// flag: with stdin already at EOF, the bridge stays up and the session file appears.
+
+test('serve mode: the daemon stays up with stdin closed, and publishes a session', async (t) => {
+  const home = tempHome();
+  const port = String(21000 + Math.floor(Math.random() * 2000));
+  const child = spawn(process.execPath, [path.join(ROOT, 'daemon/mcp/server.mjs'), '--serve'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    // CAS_PUBLISH_SESSION because the daemon deliberately does not publish a session
+    // file for a non-default port: that guard is what stops a test run from wiping
+    // the real daemon's file. This test wants the file, so it opts in explicitly.
+    env: { ...process.env, HOME: home, AGENT_SHELL_PORT: port, CAS_PUBLISH_SESSION: '1' },
+  });
+  const stderr = [];
+  child.stderr.on('data', (d) => stderr.push(d.toString()));
+
+  t.after(() => {
+    try {
+      child.kill('SIGTERM');
+    } catch {
+      /* already gone */
+    }
+  });
+
+  // Wait for the session file rather than for a fixed delay: the daemon publishes it
+  // after the bridge is listening, so its appearance is the signal that matters.
+  const file = path.join(home, '.chrome-agent-shell', 'session.json');
+  let session = null;
+  for (let i = 0; i < 100 && !session; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (fs.existsSync(file)) session = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (child.exitCode !== null) break;
+  }
+
+  assert.equal(child.exitCode, null, `the daemon exited with stdin at EOF; stderr: ${stderr.join('')}`);
+  assert.ok(session, `no session file appeared; stderr: ${stderr.join('')}`);
+  assert.equal(String(session.port), port, 'the published port is the one it was told to use');
+
+  // And it is answering on that port.
+  const res = await fetch(`http://127.0.0.1:${port}/challenge`);
+  assert.equal(res.status, 200, 'the bridge is not answering');
+});
+
+test('serve mode is not the stdio mode: the daemon does not eat the MCP channel', async () => {
+  // A typo that made --serve also pump stdio would look fine until an MCP client
+  // connected: two readers on one pipe. The flag is parsed in two files, so this
+  // asserts both agree.
+  const server = fs.readFileSync(path.join(ROOT, 'daemon/mcp/server.mjs'), 'utf8');
+  const run = fs.readFileSync(path.join(ROOT, 'daemon/run.mjs'), 'utf8');
+  assert.match(server, /--serve/, 'the MCP entry point does not read --serve');
+  assert.match(server, /serveOnly/, 'the MCP entry point does not pass serveOnly');
+  assert.match(run, /serveOnly/, 'run.mjs does not implement serveOnly');
+  assert.match(run, /serveOnly\s*\n?\s*\?\s*\{ stop\(\) \{\} \}/, 'serveOnly must skip the stdio pump');
 });

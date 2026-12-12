@@ -177,14 +177,19 @@ function renderSetup() {
   if (steps[0]) steps[0].dataset.done = relayInstalled ? '1' : '0';
   if (steps[2]) steps[2].dataset.done = '0';
 
-  // The command shown is the one this machine actually needs next. Step one is
-  // done once a secret exists, so it switches from installing to starting rather
-  // than repeating an install that already happened.
+  // The command shown is the one this machine actually needs next, and the step is
+  // named for that command rather than for the whole setup.
+  //
+  // The relay being installed is not the same as the daemon running: brew install
+  // puts the programs in place and the setup command registers the host, but nothing
+  // is serving until the daemon starts. The native host now starts one on demand, so
+  // the honest instruction at this point is "open the panel again", not "run a
+  // command and keep the terminal open".
   if (relayInstalled) {
     els.setupStep1Title.textContent = 'Start the daemon';
     els.setupStep1Note.textContent = isMac()
-      ? 'Leave this running. It writes the pairing secret on first start.'
-      : 'From the clone. Leave it running; it writes the pairing secret.';
+      ? 'The native host starts it for you; press Check again. To run it yourself, run the command below.'
+      : 'Press Check again; the host starts it. Or run the command below yourself.';
     els.setupCmd.textContent = isMac() ? 'chrome-agent-shell' : 'node daemon/mcp/server.mjs';
   } else {
     els.setupStep1Title.textContent = 'Install the daemon';

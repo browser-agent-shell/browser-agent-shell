@@ -141,7 +141,11 @@ function main() {
   // Vector sources get a margin by default; a raster an artist exported is assumed
   // to already have the padding it wants.
   const padArg = args.find((a) => a.startsWith('--pad='));
-  const padPercent = padArg ? Number(padArg.slice('--pad='.length)) : (source.toLowerCase().endsWith('.svg') ? 7 : 0);
+  // 3%, not the 7% this started with: at 7 the glyph filled 85% of a 48 px canvas
+  // and read as a smaller icon than every neighbour on the extensions page, which is
+  // exactly how it was reported. Measured at 16 px, 2 to 4% also keeps the ring
+  // off the toolbar edge while making the four gaps crisp instead of blurred.
+  const padPercent = padArg ? Number(padArg.slice('--pad='.length)) : (source.toLowerCase().endsWith('.svg') ? 3 : 0);
 
   const padded = path.join(work, 'padded.png');
   pad(trimmed, padPercent, padded);

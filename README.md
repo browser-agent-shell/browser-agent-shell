@@ -313,9 +313,16 @@ node daemon/mcp/server.mjs    # the MCP server and the loopback bridge
 ### Then
 
 Restart Chrome so it re-reads the host registrations, open the side panel with
-`Cmd/Ctrl+E`, and it changes from **No agent connected** to **Agent connected** on
-its own. If it does not, press **Check again**; the panel names the piece that is
-missing.
+`Cmd/Ctrl+E`, and press **Check again**.
+
+The daemon does not need a terminal of its own. The native messaging host is the one
+program Chrome will launch, and it starts the daemon on demand, detached, when the
+extension asks and nothing is serving. That is the difference between "installed"
+and "usable": before this, `brew install` left you with a panel that said *No agent
+connected* and no hint that a second program had to be run by hand.
+
+Running `chrome-agent-shell` yourself still works and is the right choice when you
+want the daemon's log in front of you.
 
 The extension connects through the native host, so there is no secret to paste.
 Until the daemon runs, the extension still opens and shows its panel; it simply has

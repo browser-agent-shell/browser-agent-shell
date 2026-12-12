@@ -17,7 +17,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 /**
  * Chrome sends `Origin: chrome-extension://<id>` from an extension service
  * worker's fetch. The extension id is fixed by manifest.json, so trusting it is
- * narrower than trusting every `chrome-extension://` origin — and the request
+ * narrower than trusting every `chrome-extension://` origin - and the request
  * still needs the HMAC secret. Falls back to no trusted origin (strict loopback)
  * when the manifest cannot be read.
  */
@@ -53,6 +53,16 @@ export async function startDaemon({
   trustedExtensionOrigins = extensionOrigins(),
   input = process.stdin,
   output = process.stdout,
+  /**
+   * Serve the bridge only, with no MCP stdio pump.
+   *
+   * The stdio pump is right for an MCP client, which owns this process and closes
+   * stdin when it is done. It is wrong for a background daemon: stdin is /dev/null
+   * there, which ends immediately, and the process exits the instant it starts -
+   * measured, repeatedly, while trying to run it detached. In serve mode the bridge
+   * alone holds the process open, and the native host is the thing that starts it.
+   */
+  serveOnly = false,
   logger = (line) => process.stderr.write(`${line}\n`),
   exit = (code) => process.exit(code),
 } = {}) {
@@ -77,7 +87,7 @@ export async function startDaemon({
   // Publish only when this is *the* daemon the extension should use.
   //
   // The first version of this check compared the bound port to defaultPort(), and
-  // defaultPort() reads AGENT_SHELL_PORT — so a test that set a random port compared
+  // defaultPort() reads AGENT_SHELL_PORT - so a test that set a random port compared
   // equal to itself, published a session pointing at that random port, and deleted
   // the file on exit. Running the suite therefore killed the live daemon's bridge,
   // repeatedly. The rule is now explicit: no AGENT_SHELL_PORT override means this is
@@ -96,24 +106,26 @@ export async function startDaemon({
     exit(code);
   };
 
-  const stdio = startStdio({
-    input,
-    output,
-    bridge,
-    version: bridge.version,
-    logger,
-    onExit: (code) => {
-      void stop(code ?? 0);
-    },
-  });
+  const stdio = serveOnly
+    ? { stop() {} }
+    : startStdio({
+        input,
+        output,
+        bridge,
+        version: bridge.version,
+        logger,
+        onExit: (code) => {
+          void stop(code ?? 0);
+        },
+      });
 
   process.once('SIGINT', () => void stop(0));
   process.once('SIGTERM', () => void stop(0));
   process.once('SIGHUP', () => void stop(0));
 
   // Publish the session file only for the daemon the extension should actually
-  // talk to. A test or second daemon on an ephemeral port must not overwrite — and
-  // then delete on exit — the real one's file. That happened: running the gate
+  // talk to. A test or second daemon on an ephemeral port must not overwrite - and
+  // then delete on exit - the real one's file. That happened: running the gate
   // suite wiped ~/.chrome-agent-shell/session.json out from under a live daemon,
   // and the extension silently lost its bridge.
   const sessionFile = publishesSession
@@ -130,11 +142,15 @@ export async function startDaemon({
   );
   logger(
     sessionFile
-      ? `[cas-daemon] session file ${sessionFile} (0600) — the native host hands this to the extension`
+      ? `[cas-daemon] session file ${sessionFile} (0600) - the native host hands this to the extension`
       : `[cas-daemon] not publishing a session file (port ${bridge.port ?? port} is not the default; ` +
           'set CAS_PUBLISH_SESSION=1 to publish anyway)',
   );
-  logger('[cas-daemon] MCP over stdio; extension should long-poll ' + `${bridge.url}/jobs?wait=20000`);
+  logger(
+    serveOnly
+      ? `[cas-daemon] serving the bridge only (no stdio); jobs at ${bridge.url}/jobs?wait=20000`
+      : '[cas-daemon] MCP over stdio; extension should long-poll ' + `${bridge.url}/jobs?wait=20000`,
+  );
 
   return { bridge, stdio, stop, sessionFile };
 }
@@ -143,5 +159,5 @@ const isMain =
   typeof process.argv[1] === 'string' &&
   import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
-  await startDaemon();
+  await startDaemon({ serveOnly: process.argv.includes('--serve') });
 }

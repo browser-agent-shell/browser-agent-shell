@@ -83,11 +83,17 @@ sh install.sh</code></pre>
       exactly what it would write first, add <code>--dry-run</code>.
     </p>
 
-    <h2>3. Start the daemon</h2>
-    <pre><code>chrome-agent-shell</code></pre>
+    <h2>3. Open the panel again</h2>
     <p>
-      From a clone instead: <code>node daemon/mcp/server.mjs</code>.
+      You usually do not start the daemon yourself. The native messaging host is the
+      one program Chrome will launch, and it starts the daemon for you when the
+      extension asks and nothing is running.
     </p>
+    <p>
+      To run it in a terminal instead, so you can watch its output:
+    </p>
+    <pre><code>chrome-agent-shell</code></pre>
+    <p>From a clone: <code>node daemon/mcp/server.mjs</code>.</p>
     <p>
       Leave it running. The extension polls it, so the panel changes by itself the
       moment it answers. You can press <strong>Check again</strong> in the side panel

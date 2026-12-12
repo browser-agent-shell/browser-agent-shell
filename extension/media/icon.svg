@@ -18,15 +18,15 @@
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <g fill="none" stroke="#2E7DB2" stroke-linecap="round">
-    <circle cx="64" cy="64" r="37" stroke-width="13"/>
-    <circle cx="64" cy="64" r="12" stroke-width="10"/>
-    <g stroke-width="11">
+    <circle cx="64" cy="64" r="37" stroke-width="14"/>
+    <circle cx="64" cy="64" r="12" stroke-width="11"/>
+    <g stroke-width="12">
       <path d="M64 52 L64 14"/><path d="M64 76 L64 114"/>
       <path d="M52 64 L14 64"/><path d="M76 64 L114 64"/>
       <path d="M55 55 L29 29"/><path d="M73 73 L99 99"/>
       <path d="M73 55 L99 29"/><path d="M55 73 L29 99"/>
     </g>
-    <g stroke-width="8">
+    <g stroke-width="9">
       <path d="M64 6 L64 14"/><path d="M64 114 L64 122"/>
       <path d="M6 64 L14 64"/><path d="M114 64 L122 64"/>
     </g>
