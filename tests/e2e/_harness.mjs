@@ -95,6 +95,17 @@ function freePort() {
 const COMMON_ARGS = [
   '--no-first-run',
   '--no-default-browser-check',
+  // Never touch the login keychain.
+  //
+  // The harness gives each browser a throwaway HOME so it cannot find the native
+  // messaging host this machine installed. That also hides the keychain search list,
+  // which on macOS lives at ~/Library/Preferences/com.apple.security.plist: measured,
+  // `security list-keychains` under that HOME returns only the System keychain. Chromium
+  // then has nowhere to store its cookie-encryption key and puts up a modal dialog per
+  // launch, "A keychain cannot be found to store Chromium", which blocked the person at
+  // the machine instead of failing a gate. A mock keychain keeps the traffic in memory.
+  '--use-mock-keychain',
+  '--password-store=basic',
   '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows',
