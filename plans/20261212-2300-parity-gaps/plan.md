@@ -277,6 +277,12 @@ idle  844ms với quietMs 500, inFlight 0
    về banner phía sau, vì link đó thật ra không nhìn thấy. Sửa gốc rễ xong thì phép kiểm điểm chạm
    cũng hết báo sai.
 
+5. **Hit-test đo sai không gian toạ độ trong iframe.** Hai gate `G-Frame` đỏ ngay sau khi thêm phép
+   kiểm điểm chạm: `elementFromPoint` trên top document trả về chính thẻ `<iframe>`, nên một nút
+   trong frame trông như bị phần tử của trang cha che; và toạ độ mẫu là của frame trong khi
+   `Input.dispatchMouseEvent` nhận pixel của top frame. Sửa: lấy mẫu trên `target.ownerDocument`,
+   rồi cộng chuỗi offset frame trước khi trả toạ độ — cùng phép cộng `resolveRef` đã làm.
+
 ### Hai cải thiện về message
 
 - Ref không tồn tại từng báo `"collected"` (đọc như thể từng có gì đó ở đó). Giờ là
