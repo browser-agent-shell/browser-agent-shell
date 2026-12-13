@@ -6,7 +6,7 @@ created: 2026-12-12
 project: chrome-agent-shell
 root: ~/Self-Works/chrome-agent-shell
 mode: auto
-phases: 6
+phases: 7
 authority: plan.md là mục lục; phase files là thẩm quyền thi hành
 source: docs/parity-with-claude-in-chrome.md
 ---
@@ -44,6 +44,7 @@ Trạng thái xuất phát (đo được, không phải ước lượng):
 | [12](phase-12-pointer-batch.md) | `batch`, `mouse_down/up`, `mouse_move`, `hold_key`, `cursor_position` | P1–P2 | 10 | Một phần |
 | [13](phase-13-browser-ux.md) | `commands`, context menu, notifications, `update_plan`, `resize_window`, `zoom` | P2 | 12 | Có |
 | [14](phase-14-tabs-focus.md) | `tabs_focus`: đưa tab ra trước khi người dùng yêu cầu xem | P1 | 13 | Không |
+| [15](phase-15-page-upload.md) | `page_upload`: đưa file trên máy vào `input[type=file]` | P1 | 14 | Không |
 
 Đường găng: `09 → 10 → 11 → 12 → 13`.
 

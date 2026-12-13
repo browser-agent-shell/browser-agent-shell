@@ -542,6 +542,41 @@ export const TOOLS = [
   },
 
   {
+    name: 'page_upload',
+    group: 'act',
+    title: 'Attach local files to a file input',
+    description:
+      'Put local files into an <input type="file"> on the page. The page then receives them as if '
+      + 'the person had picked them; it is not a form submit, so the follow-up click or type is '
+      + 'separate. Hidden inputs are supported on purpose - most sites hide the real input behind a '
+      + 'styled button. Files under credential stores (~/.ssh, ~/.chrome-agent-shell and the like) are '
+      + 'refused: an upload makes a local file readable by the page.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        selector: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'CSS selector for the file input, matched in the top document. Defaults to '
+            + 'input[type="file"], which is what to try first.',
+        },
+        paths: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: { type: 'string', minLength: 1 },
+          description: 'Absolute paths of the files to attach, in the order the page should see them.',
+        },
+      },
+      required: ['paths'],
+      additionalProperties: false,
+    },
+  },
+
+  {
     name: 'update_plan',
     group: 'read',
     title: 'Show a plan',

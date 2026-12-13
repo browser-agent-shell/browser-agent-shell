@@ -408,6 +408,139 @@ async function tabsFocus({ tabId } = {}) {
   };
 }
 
+/**
+ * Paths that must never be handed to a page.
+ *
+ * An upload is the one action where a page can read the person's disk, and the agent
+ * chooses the path. The pairing secret lives at ~/.chrome-agent-shell/secret, so a tool
+ * that takes a path without a floor here would let a page - or a prompt injection
+ * aimed at the agent - exfiltrate the key that signs every bridge call.
+ */
+const UPLOAD_DENY = [
+  '/.chrome-agent-shell/',
+  '/.ssh/',
+  '/.aws/',
+  '/.gnupg/',
+  '/.kube/',
+  '/.docker/config.json',
+  '/.config/gcloud/',
+  '/library/keychains/',
+  '/.netrc',
+  '/.git-credentials',
+];
+
+function uploadRefusal(path) {
+  const normalized = String(path).replace(/\\/g, '/').toLowerCase();
+  const owner = UPLOAD_DENY.find((needle) => normalized.includes(needle));
+  if (owner) return `a credential store (${owner})`;
+  if (/(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/.test(normalized)) return 'a private key';
+  if (/(^|\/)\.env(\.|$)/.test(normalized)) return 'an environment file';
+  return null;
+}
+
+/**
+ * Attach local files to an <input type="file">.
+ *
+ * The picker a person would use is an OS window: chrome.debugger cannot fill it, and
+ * a click that opens it would seize the screen with a dialog nobody can dismiss from
+ * here. DOM.setFileInputFiles fills the input directly, which is the same thing the
+ * picker does once it closes - the page gets File objects and an input/change event.
+ *
+ * The input is found by DOM.querySelector, not by ref: a file input is usually hidden
+ * behind a styled button, and a hidden node reaches the outline with ref null, so no
+ * ref-taking tool can reach it. Verified as a file input before anything is attached,
+ * and the page's own view of the files is read back afterwards - the report is what the
+ * page received, not what this function intended to send.
+ */
+async function pageUpload({ tabId, selector = 'input[type="file"]', paths } = {}) {
+  const started = Date.now();
+  if (!Array.isArray(paths) || paths.length === 0) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_upload needs a non-empty paths array.');
+  }
+  if (paths.length > 10) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_upload takes at most 10 files in one call.');
+  }
+  for (const path of paths) {
+    if (typeof path !== 'string' || !/^(\/|[A-Za-z]:[\\/])/.test(path)) {
+      throw new ShellError(ERR.BAD_ARGS, `page_upload needs absolute paths; got ${JSON.stringify(path)}.`);
+    }
+    const refusal = uploadRefusal(path);
+    if (refusal) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `Refusing to upload ${path}: it is inside ${refusal}. An upload makes the file readable by the page.`,
+        { path },
+      );
+    }
+  }
+  if (typeof selector !== 'string' || selector.length === 0) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_upload needs a non-empty selector.');
+  }
+
+  const { id } = await action('page_upload', { tabId });
+
+  await dbg.sendCommand(id, 'DOM.enable').catch(() => {});
+  const { root } = await dbg.sendCommand(id, 'DOM.getDocument', { depth: 1, pierce: false });
+  const { nodeId } = await dbg.sendCommand(id, 'DOM.querySelector', { nodeId: root.nodeId, selector });
+  if (!nodeId) {
+    throw new ShellError(ERR.BAD_ARGS, `No element in the top document matches ${selector}.`, { selector });
+  }
+
+  const flat = (await dbg.sendCommand(id, 'DOM.getAttributes', { nodeId })).attributes ?? [];
+  const attrs = {};
+  for (let i = 0; i < flat.length; i += 2) attrs[String(flat[i]).toLowerCase()] = flat[i + 1];
+  if (String(attrs.type ?? '').toLowerCase() !== 'file') {
+    // getAttributes carries attributes only, so the tag name comes from describeNode;
+    // guessing it would put a made-up element name in a refusal message.
+    const described = await dbg.sendCommand(id, 'DOM.describeNode', { nodeId }).catch(() => null);
+    const tag = (described?.node?.nodeName ?? 'element').toLowerCase();
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `${selector} is <${tag}> with type ${JSON.stringify(attrs.type ?? null)}, not a file input.`,
+      { selector, type: attrs.type ?? null },
+    );
+  }
+  if (paths.length > 1 && attrs.multiple === undefined) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `${selector} does not accept multiple files; send one path.`,
+      { selector },
+    );
+  }
+
+  await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, nodeId });
+
+  // What the page actually holds now. A silent CDP success that attached nothing is
+  // exactly the failure this read-back exists to catch.
+  const probe = await dbg.sendCommand(id, 'Runtime.evaluate', {
+    expression: `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el || !el.files) return null;
+      return [...el.files].map((f) => ({ name: f.name, size: f.size, type: f.type }));
+    })()`,
+    returnByValue: true,
+  });
+  const files = probe?.result?.value ?? null;
+  if (!Array.isArray(files) || files.length !== paths.length) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `Chrome reported success but the input holds ${Array.isArray(files) ? files.length : 0} of ${paths.length} file(s).`,
+      { selector },
+    );
+  }
+
+  await logOk('page_upload', { tabId: id }, started, { files: files.length, selector });
+  return {
+    ok: true,
+    tabId: id,
+    selector,
+    count: files.length,
+    files,
+    multiple: attrs.multiple !== undefined,
+    accept: attrs.accept ?? null,
+  };
+}
+
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
   const started = Date.now();
   const { id } = await action('page_snapshot', { tabId, args: { budgetMs, maxDepth, maxNodes }, needsAttach: false });
@@ -1572,6 +1705,7 @@ const ACTION_TOOLS = new Set([
   'page_hold_key',
   'page_batch',
   'page_mouse_up',
+  'page_upload',
 ]);
 
 /**
@@ -1655,6 +1789,7 @@ globalThis.__agentShell = {
   pageScroll: leasedTool('page_scroll', pageScroll),
   pageDialog: leasedTool('page_dialog', pageDialog),
   pageFind: leasedTool('page_find', pageFind),
+  pageUpload: leasedTool('page_upload', pageUpload),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),

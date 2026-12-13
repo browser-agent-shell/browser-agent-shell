@@ -172,6 +172,7 @@ function callTool(name, args) {
     tabs_create: 'tabsCreate',
     tabs_close: 'tabsClose',
     tabs_focus: 'tabsFocus',
+    page_upload: 'pageUpload',
     group_update: 'groupUpdate',
   };
   const fnName = map[name];
