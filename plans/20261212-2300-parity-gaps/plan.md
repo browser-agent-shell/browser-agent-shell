@@ -1,7 +1,7 @@
 ---
 plan: parity-gaps
 slug: 20261212-2300-parity-gaps
-status: implemented (09-15) + planned (16-21)
+status: implemented (09-21)
 created: 2026-12-12
 project: chrome-agent-shell
 root: ~/Self-Works/chrome-agent-shell
@@ -193,3 +193,36 @@ Cắt được, theo thứ tự nên cắt nếu thiếu thời gian:
 
 **16 và 17 không cắt.** Select và date là form cơ bản; dropzone là uploader phổ biến. Thiếu chúng
 thì "điền form hộ tôi" sai một cách âm thầm — kiểu tệ nhất.
+
+---
+
+## 8. Trạng thái thi hành đợt 16–21 (2026-12-13)
+
+| Phase | Trạng thái | Gate | Số đo |
+| --- | --- | --- | --- |
+| 16 form controls | ✅ xong | `test:select`, `test:date-field`, `test:rich-text` | selector 3 option; date set + refused ngoài min/max |
+| 17 files | ✅ xong | `test:upload`, `test:upload-chooser`, `test:drop-files` | chooser bắt `backendNodeId`; drag với `dataTransfer.types = [Files]` |
+| 18 downloads | ✅ xong | `test:download` | file xong 4009 byte; cắt → `canceled` 0/4009 |
+| 19 wait | ✅ xong | `test:wait` | 669 / 1 / 604 / 707 ms |
+| 20 native UI | ✅ xong (permission = UNSUPPORTED có lý do) | `test:auth`, `test:permissions` | realm "staging"; `Browser.*` → -32601 |
+| 21 capture | ✅ xong | `test:full-page`, `test:pdf`, `test:clipboard` | 717→3126 px; PDF 32895 B |
+
+Tool surface: **36**. Unit **85**. Mười bốn gate của đợt này chạy cùng lúc: 14/14 pass.
+
+### Sáu bug thật do gate bắt (không phải do đọc code)
+
+1. `page_upload`: `nodeId` bị thay sau khi gắn → dùng `objectId`; đọc lại `files` là dương tính giả
+   với trang tự xoá input → chuyển sang bằng chứng `change` event.
+2. `page_download`: `reject` ngoài scope trong `setTimeout` → promise không bao giờ settle → treo.
+3. `page_auth`: `Fetch.enable` không được await trước khi navigate → 401 không ai trả lời.
+4. `page_auth`: chờ `Fetch.authRequiredResponse` (Chrome không luôn phát) → kết luận từ `Page.*`.
+5. `page_clipboard`: import vượt gốc extension → service worker chết; tham số `action` che hàm.
+6. `page_wait_for`: `documentId` đọc từ page store (chỉ có sau snapshot) → dùng `webNavigation`.
+
+### Điều plan dự đoán sai, đã sửa theo đo được
+
+- Phase 18 giả định daemon chọn được `downloadPath`. **Không.** Tab session không có domain
+  `Browser`; tool báo đúng những gì Chrome nói và không bịa đường dẫn.
+- Phase 17 lo `DragData.files` có thể không dùng được → có, và là drag thật; nhánh dự phòng
+  `DataTransfer` tổng hợp **không cần**, nên không có trong cây.
+- Phase 20 giả định có thể grant permission → không; trả `UNSUPPORTED` thay vì giả vờ.
