@@ -91,3 +91,36 @@ trang. Chỉ bật `Network` trong lúc chờ và tắt sau — cùng nguyên t�
 - `awaitPromise` giữ một `Runtime.evaluate` mở tới 30 s. Nếu người dùng giật lại tab (lease), giá
   trị chờ phải bị bỏ: kiểm `lease.isPaused()`/`LEASE_LOST` trước khi trả về, để một cái chờ dài
   không che mất việc người dùng đã giành quyền điều khiển.
+
+## Kết quả thi hành (2026-12-13)
+
+`G-Wait` xanh, số đo thật:
+
+```
+{"selector":669,"quick":1,"timedOut":604,"idle":707}
+```
+
+- phần tử xuất hiện ở 700 ms → `page_wait_for` trả ở 669 ms (không phải chờ hết hạn);
+- phần tử đã có sẵn → 1 ms;
+- hạn 600 ms → trả ở 604 ms với `ok:false, timedOut:true` và `matched.count: 0`;
+- `idle` với `quietMs: 400` → 707 ms.
+
+### Ba điều chỉnh so với plan
+
+1. **`documentId` lấy từ `chrome.webNavigation`, không phải từ trang.** Bản đầu đọc
+   `globalThis.__agentShellRefs.documentId` trong page — biến đó chỉ tồn tại **sau** một lần
+   snapshot, nên với tab chưa snapshot thì trả `null` và gate bắt được ("and the new
+   documentId"). `refs.currentDocumentId()` hỏi thẳng browser và luôn có.
+2. **`idle` cần cả hai phía.** Trang tự đo được "không mutation", nhưng không thấy được request
+   mà trình duyệt tự phát. `waitForNetworkQuiet` bật `Network.enable` **chỉ trong lúc chờ**, đếm
+   request đang bay, rồi `Network.disable` trong `finally` — bật lâu sẽ ghi lại toàn bộ hoạt động
+   duyệt web của người dùng, việc không thuộc tool này.
+3. **Timeout là câu trả lời, không phải exception.** `page_wait_for` trả `ok:false` +
+   `timedOut:true` + trạng thái lúc bỏ cuộc (số phần tử khớp, hoặc 120 ký tự đầu của body). Nếu nó
+   ném lỗi thì mọi caller phải bọc try/catch cho một chuyện không phải lỗi.
+
+### Giới hạn đã biết, đã ghi trong code
+
+`kind: 'idle'` trên SPA có polling/websocket định kỳ sẽ không bao giờ "idle" — dùng `selector`
+hoặc `text` cho SPA. `page_wait_for` là để **chờ**, không thay thế bằng chứng: các tool hành động
+vẫn phải tự báo cái chúng đo được.

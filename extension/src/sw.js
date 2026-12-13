@@ -16,6 +16,7 @@ import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
 import * as downloads from './downloads.js';
 import * as files from './files.js';
+import * as wait from './wait.js';
 import { findElements, pageText as readPageText } from './find.js';
 import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
@@ -842,6 +843,132 @@ async function pageDownload({ tabId, ref, x, y, timeoutMs = 20000 } = {}) {
     };
   } finally {
     downloads.unwatch(id);
+  }
+}
+
+/**
+ * Wait for a condition, instead of sleeping for a fixed time.
+ *
+ * The wait runs in one Runtime.evaluate with awaitPromise, so the round trips are one
+ * whatever the duration. A timeout is returned as an answer (ok:false, timedOut:true) with
+ * the state at that moment - turning "not yet" into an exception would make every caller
+ * write a try/catch around something that is not an error.
+ *
+ * The lease is checked after the wait: a person who takes the tab away during a thirty
+ * second wait must not have the result of that wait handed back as if nothing happened.
+ */
+async function pageWaitFor({
+  tabId,
+  kind,
+  selector,
+  text,
+  state = 'visible',
+  quietMs = 500,
+  timeoutMs = 10000,
+} = {}) {
+  const started = Date.now();
+  wait.assertWaitArgs({ kind, timeoutMs });
+  if (kind === 'selector' && (typeof selector !== 'string' || selector.length === 0)) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_wait_for with kind "selector" needs a selector.');
+  }
+  if (kind === 'selector' && !['visible', 'hidden', 'attached'].includes(state)) {
+    throw new ShellError(ERR.BAD_ARGS, `state must be visible, hidden or attached; got ${JSON.stringify(state)}.`);
+  }
+  if (kind === 'text' && (typeof text !== 'string' || text.length === 0)) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_wait_for with kind "text" needs text.');
+  }
+
+  const { id } = await action('page_wait_for', { tabId, needsAttach: false });
+
+  // Navigation is measured against the document that exists when the wait starts, so a
+  // wait that begins after the navigation already happened does not report the old page.
+  const beforeDoc = kind === 'navigation' ? await refs.currentDocumentId(id).catch(() => null) : null;
+
+  let networkQuiet = null;
+  if (kind === 'idle') {
+    // The network side is only visible from here: the page cannot see requests the browser
+    // makes on its own behalf.
+    networkQuiet = await waitForNetworkQuiet(id, Math.min(timeoutMs, 30000), quietMs).catch(() => null);
+  }
+
+  const result = await refs.inject(
+    id,
+    wait.waitInPage,
+    [{ kind, selector, text, state, quietMs, timeoutMs, startDocumentId: beforeDoc }],
+  );
+
+  let payload = { ...result };
+
+  if (kind === 'navigation') {
+    // The document identity comes from the browser, not the page: chrome.webNavigation
+    // knows the documentId even before a snapshot has stored it, while the page-side
+    // store only exists after one.
+    const afterDoc = await refs.currentDocumentId(id).catch(() => null);
+    const where = await refs.inject(id, wait.readDocument, []).catch(() => null);
+    payload = {
+      ...payload,
+      url: where?.url ?? null,
+      title: where?.title ?? null,
+      documentId: afterDoc || null,
+      changed: Boolean(beforeDoc && afterDoc && beforeDoc !== afterDoc),
+    };
+  }
+  if (kind === 'idle' && networkQuiet) {
+    // Both halves have to agree: the DOM settled and the network settled.
+    payload.ok = Boolean(payload.ok && networkQuiet.ok);
+    payload.waitedMs = Math.max(payload.waitedMs ?? 0, networkQuiet.waitedMs ?? 0);
+    payload.matched = { ...(payload.matched ?? {}), network: networkQuiet.matched };
+    if (!payload.ok) payload.timedOut = true;
+  }
+
+  // A person moving during the wait means the result describes a page they now own.
+  if (lease.isPaused()) {
+    throw new ShellError(ERR.PAUSED, 'The agent was paused while waiting; the wait result is stale.');
+  }
+
+  await logOk('page_wait_for', { tabId: id }, started, { kind, ok: payload.ok });
+  return {
+    tabId: id,
+    kind,
+    ...payload,
+    timedOut: Boolean(payload.timedOut),
+  };
+}
+
+/**
+ * Wait until no request is in flight for `quietMs`.
+ *
+ * Network is enabled only for the duration: leaving it on would record every request the
+ * person's own browsing makes, which is not this tool's business.
+ */
+async function waitForNetworkQuiet(tabId, timeoutMs, quietMs) {
+  const started = Date.now();
+  let inFlight = 0;
+  let lastChange = Date.now();
+  const listener = (source, method) => {
+    if (source?.tabId !== tabId) return;
+    if (method === 'Network.requestWillBeSent') {
+      inFlight += 1;
+      lastChange = Date.now();
+    } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
+      inFlight = Math.max(0, inFlight - 1);
+      lastChange = Date.now();
+    }
+  };
+  await dbg.sendCommand(tabId, 'Network.enable').catch(() => {});
+  chrome.debugger.onEvent.addListener(listener);
+  try {
+    while (Date.now() - started < timeoutMs) {
+      const quietFor = Date.now() - lastChange;
+      if (inFlight === 0 && quietFor >= quietMs) {
+        return { ok: true, waitedMs: Date.now() - started, matched: { inFlight, quietMs } };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return { ok: false, waitedMs: Date.now() - started, matched: { inFlight, quietMs, timedOut: true } };
+  } finally {
+    chrome.debugger.onEvent.removeListener(listener);
+    await dbg.sendCommand(tabId, 'Network.disable').catch(() => {});
   }
 }
 
@@ -2225,6 +2352,7 @@ const ACTION_TOOLS = new Set([
   'page_select',
   'page_drop_files',
   'page_download',
+  'page_wait_for',
 ]);
 
 /**
@@ -2312,6 +2440,7 @@ globalThis.__agentShell = {
   pageSelect: leasedTool('page_select', pageSelect),
   pageDropFiles: leasedTool('page_drop_files', pageDropFiles),
   pageDownload: leasedTool('page_download', pageDownload),
+  pageWaitFor: leasedTool('page_wait_for', pageWaitFor),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),

@@ -685,6 +685,50 @@ export const TOOLS = [
     },
   },
   {
+    name: 'page_wait_for',
+    group: 'read',
+    title: 'Wait for a condition',
+    description:
+      'Wait until a condition holds, instead of sleeping for a guessed duration. Kinds: '
+      + '"selector" (an element reaches a state: visible, hidden, attached), "text" (text appears in '
+      + 'the page), "idle" (DOM and network both quiet for quietMs), "navigation" (a new document is '
+      + 'ready). A timeout is returned as ok:false with timedOut:true and the state at that moment, '
+      + 'not as an exception. Use this after an action that loads something; do not use it as a '
+      + 'substitute for checking evidence, which the action tools already report.',
+    annotations: READ,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        kind: { type: 'string', enum: ['selector', 'text', 'idle', 'navigation'] },
+        selector: { type: 'string', minLength: 1, description: 'CSS selector, for kind "selector".' },
+        state: {
+          type: 'string',
+          enum: ['visible', 'hidden', 'attached'],
+          default: 'visible',
+          description: 'What the element has to be, for kind "selector".',
+        },
+        text: { type: 'string', minLength: 1, description: 'Text to look for, for kind "text".' },
+        quietMs: {
+          type: 'integer',
+          minimum: 50,
+          maximum: 10000,
+          default: 500,
+          description: 'How long nothing may happen, for kind "idle".',
+        },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 30000,
+          default: 10000,
+          description: 'Ceiling on the wait. A wait with no ceiling is a hang.',
+        },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'update_plan',
     group: 'read',
     title: 'Show a plan',

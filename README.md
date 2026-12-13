@@ -189,6 +189,7 @@ schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
 | `page_screenshot` | PNG of the viewport or a clipped element |
 | `page_console` | Console messages the page logged |
 | `page_cursor_position` | Where the overlay cursor is, and what is under it |
+| `page_wait_for` | Waits for a selector, text, network quiet or a navigation, with a ceiling |
 
 Snapshots are scoped to one document, with a `snapshotId`. A ref from an older
 snapshot fails closed rather than guessing: a stale ref clicks nothing and says
