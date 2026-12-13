@@ -1,9 +1,9 @@
-# Install Chrome Agent Shell on Windows.
+# Install Browser Agent Shell on Windows.
 #
 # What this does, and nothing else:
 #
 #   1. checks Node 22 or newer, and points at winget if it is missing
-#   2. writes %LOCALAPPDATA%\chrome-agent-shell\native-host.cmd, a launcher that
+#   2. writes %LOCALAPPDATA%\browser-agent-shell\native-host.cmd, a launcher that
 #      names node.exe by absolute path
 #   3. writes the host manifest JSON next to it
 #   4. registers that manifest in the per-user registry key of Chrome, Chromium,
@@ -30,8 +30,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$HostName = 'com.chrome_agent_shell'
-$StateDir = Join-Path $env:LOCALAPPDATA 'chrome-agent-shell'
+$HostName = 'com.browser_agent_shell'
+$StateDir = Join-Path $env:LOCALAPPDATA 'browser-agent-shell'
 $ManifestPath = Join-Path $StateDir "$HostName.json"
 $LauncherPath = Join-Path $StateDir 'native-host.cmd'
 

@@ -6,11 +6,11 @@ form has to be filled by the person who owns the account.
 
 ## Upload
 
-`dist/chrome-agent-shell-0.0.4.zip`
+`dist/browser-agent-shell-0.0.4.zip`
 
 ## Name
 
-Chrome Agent Shell
+Browser Agent Shell
 
 ## Short description (max 132 characters)
 
@@ -21,7 +21,7 @@ Needs a local daemon.
 
 ## Detailed description
 
-Chrome Agent Shell lets an AI agent work inside the Chrome you already use: your
+Browser Agent Shell lets an AI agent work inside the Chrome you already use: your
 profile, your logins, your tabs. There is no separate browser, no cookie export and no
 second login.
 
@@ -49,7 +49,7 @@ You need a small local daemon. A browser extension is not allowed to install sof
 on your machine, and should not be, so one command puts the daemon in place. Until it
 runs, the extension shows "No agent connected" and the panel explains the three steps.
 
-Install command: https://github.com/chrome-agent-shell/chrome-agent-shell#7-install-and-run
+Install command: https://github.com/browser-agent-shell/browser-agent-shell#7-install-and-run
 
 ## Category
 

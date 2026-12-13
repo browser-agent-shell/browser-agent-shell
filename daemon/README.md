@@ -33,7 +33,7 @@ node daemon/run.mjs            # tương đương
 | --- | --- | --- |
 | `AGENT_SHELL_PORT` | `8899` | cổng loopback; `0` = OS chọn (test) |
 | `CAS_BRIDGE_SECRET` | 32 byte random mỗi lần chạy | secret HMAC |
-| `CAS_AUDIT_PATH` | `~/.chrome-agent-shell/audit.jsonl` | nơi ghi audit |
+| `CAS_AUDIT_PATH` | `~/.browser-agent-shell/audit.jsonl` | nơi ghi audit |
 
 stdout **chỉ** chứa message MCP. Mọi thứ khác (cổng đang nghe, audit path, cảnh
 báo late result) đi ra stderr.
@@ -159,7 +159,7 @@ Không đoán field nhạy cảm từ `page_type`: extension có metadata thật
 
 ## Audit
 
-JSONL tại `CAS_AUDIT_PATH` hoặc `~/.chrome-agent-shell/audit.jsonl`:
+JSONL tại `CAS_AUDIT_PATH` hoặc `~/.browser-agent-shell/audit.jsonl`:
 
 ```json
 {"at":1797088057069,"tool":"page_type","argsHash":"44136fa355b3678a","outcome":"timeout","ms":121,"code":"TIMEOUT"}
@@ -174,7 +174,7 @@ JSONL tại `CAS_AUDIT_PATH` hoặc `~/.chrome-agent-shell/audit.jsonl`:
 ## MCP
 
 - stdio, JSON-RPC 2.0 newline-delimited; `protocolVersion` `"2025-06-18"`,
-  `serverInfo.name` `"chrome-agent-shell"`.
+  `serverInfo.name` `"browser-agent-shell"`.
 - Hỗ trợ `initialize`, `notifications/initialized`, `tools/list`, `tools/call`,
   `ping`, `shutdown`, `exit`; method lạ → `-32601`.
 - `tools/call` sai schema / tool lạ → `-32602`, message **nêu tên tool**.

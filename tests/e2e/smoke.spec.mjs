@@ -15,7 +15,7 @@ import {
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>smoke</title><style>body{margin:0;font:14px system-ui}</style></head>
-<body><h1 id="h">chrome-agent-shell smoke</h1><button id="b">press me</button></body></html>`;
+<body><h1 id="h">browser-agent-shell smoke</h1><button id="b">press me</button></body></html>`;
 
 test('smoke: extension loads, debugger attaches, five moves dispatched', async (t) => {
   const server = await startServer(PAGE);

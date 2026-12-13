@@ -1,4 +1,4 @@
-// Shared Playwright harness for chrome-agent-shell e2e gates.
+// Shared Playwright harness for browser-agent-shell e2e gates.
 //
 // Design notes:
 //  - The extension is loaded the way each Chrome build actually allows:
@@ -171,7 +171,7 @@ export async function launchWithExtension({
   const userDataDir =
     channel === 'stable' && !freshProfile
       ? process.env.CAS_STABLE_PROFILE ||
-        path.join(os.homedir(), '.chrome-agent-shell', 'stable-profile')
+        path.join(os.homedir(), '.browser-agent-shell', 'stable-profile')
       : fs.mkdtempSync(path.join(os.tmpdir(), 'cas-'));
   fs.mkdirSync(userDataDir, { recursive: true });
 

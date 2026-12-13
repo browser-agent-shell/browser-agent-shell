@@ -87,7 +87,7 @@ function build() {
 
   fs.mkdirSync(DIST, { recursive: true });
   const files = collectFiles();
-  const name = `chrome-agent-shell-${manifest.version}.zip`;
+  const name = `browser-agent-shell-${manifest.version}.zip`;
   const outPath = path.join(DIST, name);
   fs.rmSync(outPath, { force: true });
 

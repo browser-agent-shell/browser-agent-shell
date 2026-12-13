@@ -59,7 +59,7 @@ export function getSecret() {
  */
 export function adoptPersistentSecret({ home = os.homedir() } = {}) {
   if (isEnvSecret()) return { secret, source: 'env', created: false };
-  const dir = path.join(home, '.chrome-agent-shell');
+  const dir = path.join(home, '.browser-agent-shell');
   const file = path.join(dir, 'secret');
   try {
     const existing = fs.readFileSync(file, 'utf8').trim();

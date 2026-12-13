@@ -189,7 +189,7 @@ test('installer: the manifest points at a shim, and the shim runs with a minimal
     stdio: 'pipe',
   });
 
-  const shim = path.join(home, '.chrome-agent-shell/native-host.sh');
+  const shim = path.join(home, '.browser-agent-shell/native-host.sh');
   assert.ok(fs.existsSync(shim), 'the installer writes a launcher shim');
   assert.ok(fs.statSync(shim).mode & 0o100, 'the shim is executable');
 
@@ -198,7 +198,7 @@ test('installer: the manifest points at a shim, and the shim runs with a minimal
   assert.doesNotMatch(shimText, /^#!\/usr\/bin\/env node/m, 'the shim must not rely on PATH to find node');
 
   // The manifest Chrome reads must point at the shim, not at the .mjs.
-  const manifestPath = path.join(home, 'Library/Application Support/Google/Chrome/NativeMessagingHosts/com.chrome_agent_shell.json');
+  const manifestPath = path.join(home, 'Library/Application Support/Google/Chrome/NativeMessagingHosts/com.browser_agent_shell.json');
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
   assert.equal(manifest.path, shim, 'the host path is the shim');
 
@@ -289,7 +289,7 @@ test('serve mode: the daemon stays up with stdin closed, and publishes a session
 
   // Wait for the session file rather than for a fixed delay: the daemon publishes it
   // after the bridge is listening, so its appearance is the signal that matters.
-  const file = path.join(home, '.chrome-agent-shell', 'session.json');
+  const file = path.join(home, '.browser-agent-shell', 'session.json');
   let session = null;
   for (let i = 0; i < 100 && !session; i++) {
     await new Promise((r) => setTimeout(r, 100));

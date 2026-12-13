@@ -9,7 +9,7 @@ The claim to prove: **you can see every move, and you can stop it.**
 
 - Chrome with the extension loaded, on a site you are **logged in** to. That is the
   whole argument: this is your browser, not a clean one.
-- The daemon running. `chrome-agent-shell` if you want its log visible; otherwise the
+- The daemon running. `browser-agent-shell` if you want its log visible; otherwise the
   native host has already started it.
 - Recorder set to the whole screen. The page, the overlay and the panel must be in
   frame together. Do not crop to the page; the panel is half the point.

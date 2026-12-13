@@ -155,7 +155,7 @@ test('attach: a second daemon on a taken port attaches instead of exiting', asyn
     }
   });
 
-  const file = path.join(home, '.chrome-agent-shell', 'session.json');
+  const file = path.join(home, '.browser-agent-shell', 'session.json');
   for (let i = 0; i < 100 && !fs.existsSync(file); i++) {
     await new Promise((r) => setTimeout(r, 100));
   }

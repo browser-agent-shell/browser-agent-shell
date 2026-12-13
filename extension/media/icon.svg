@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Chrome Agent Shell icon, for 48 px and above: a ship's helm.
+  Browser Agent Shell icon, for 48 px and above: a ship's helm.
 
   The helm, not a whale: a wheel is what steers, and a whale only says "sea" while
   also being Docker's mark. A helm also matches the name, since a shell is the frame

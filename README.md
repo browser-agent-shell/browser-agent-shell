@@ -1,4 +1,4 @@
-# Chrome Agent Shell
+# Browser Agent Shell
 
 ![The agent working in a real tab: a frame and badge on the page, a cursor on the field it is about to type into, and the side panel listing what it has done](docs/images/hero.png)
 
@@ -21,15 +21,15 @@ command.
 **macOS**
 
 ```sh
-brew tap chrome-agent-shell/chrome-agent-shell
-brew trust chrome-agent-shell/chrome-agent-shell
-brew install chrome-agent-shell
-chrome-agent-shell-setup      # registers the native messaging host
+brew tap browser-agent-shell/browser-agent-shell
+brew trust browser-agent-shell/browser-agent-shell
+brew install browser-agent-shell
+browser-agent-shell-setup      # registers the native messaging host
 ```
 
 The doubled name is not a typo: `brew tap <org>/<repo>` drops the `homebrew-` prefix, so
-the tap repo `chrome-agent-shell/homebrew-chrome-agent-shell` is tapped as
-`chrome-agent-shell/chrome-agent-shell`.
+the tap repo `browser-agent-shell/homebrew-browser-agent-shell` is tapped as
+`browser-agent-shell/browser-agent-shell`.
 
 `brew trust` is not optional: Homebrew refuses to load a formula from a tap outside the
 official set, and without that line the install stops with *Refusing to load formula from
@@ -39,8 +39,8 @@ untrusted tap*.
 
 ```powershell
 winget install OpenJS.NodeJS.LTS     # if Node 22+ is not already installed
-git clone https://github.com/chrome-agent-shell/chrome-agent-shell
-cd chrome-agent-shell
+git clone https://github.com/browser-agent-shell/browser-agent-shell
+cd browser-agent-shell
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```
 
@@ -50,13 +50,13 @@ value instead, and the script writes that. `-DryRun` prints every path first.
 **Linux, or anything without a package manager**
 
 ```sh
-git clone https://github.com/chrome-agent-shell/chrome-agent-shell
-cd chrome-agent-shell
+git clone https://github.com/browser-agent-shell/browser-agent-shell
+cd browser-agent-shell
 sh install.sh
 ```
 
 **Then:** install the extension from this repository's
-[releases](https://github.com/chrome-agent-shell/chrome-agent-shell/releases) (`chrome://extensions`
+[releases](https://github.com/browser-agent-shell/browser-agent-shell/releases) (`chrome://extensions`
 then **Load unpacked**), restart Chrome so it re-reads the host registrations, and open
 the side panel with `Cmd/Ctrl+E`. Press **Check again**.
 
@@ -69,7 +69,7 @@ agent to drive it, and says so.
 **Building the extension yourself**
 
 ```sh
-node scripts/build.mjs      # dist/chrome-agent-shell-<version>.zip
+node scripts/build.mjs      # dist/browser-agent-shell-<version>.zip
 ```
 
 Then `chrome://extensions`, Developer mode on, **Load unpacked**, pointing at the
@@ -78,9 +78,9 @@ unzipped folder or at `extension/`.
 **Uninstall**
 
 ```sh
-chrome-agent-shell-setup --uninstall
-brew uninstall chrome-agent-shell
-rm -rf ~/.chrome-agent-shell     # the pairing secret and session file
+browser-agent-shell-setup --uninstall
+brew uninstall browser-agent-shell
+rm -rf ~/.browser-agent-shell     # the pairing secret and session file
 ```
 
 Then remove the extension from Chrome. From a clone, `sh install.sh --uninstall`

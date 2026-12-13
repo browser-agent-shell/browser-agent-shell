@@ -26,7 +26,7 @@ export async function notifyConfirm({ id = 'confirm', title, message }, chromeAp
     await chromeApi.notifications.create(`cas-${id}`, {
       type: 'basic',
       iconUrl: chromeApi.runtime.getURL('media/icon128.png'),
-      title: title ?? 'chrome-agent-shell needs your confirmation',
+      title: title ?? 'browser-agent-shell needs your confirmation',
       message: message ?? 'Open the side panel to approve or cancel.',
       priority: 2,
     });

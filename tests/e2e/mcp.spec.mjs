@@ -150,7 +150,7 @@ async function setup(t) {
     capabilities: {},
     clientInfo: { name: 'cas-test', version: '0' },
   });
-  assert.equal(init.result?.serverInfo?.name, 'chrome-agent-shell', `initialize failed: ${JSON.stringify(init)}`);
+  assert.equal(init.result?.serverInfo?.name, 'browser-agent-shell', `initialize failed: ${JSON.stringify(init)}`);
   daemon.request('notifications/initialized', {}).catch(() => {});
 
   return { env, server, page, tabId, daemon };

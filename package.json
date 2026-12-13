@@ -1,5 +1,5 @@
 {
-  "name": "chrome-agent-shell",
+  "name": "browser-agent-shell",
   "version": "0.0.8",
   "private": true,
   "type": "module",

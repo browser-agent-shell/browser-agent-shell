@@ -56,7 +56,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const root = path.resolve(here, '..');
   const profileDir =
     process.env.CAS_STABLE_PROFILE ||
-    path.join(process.env.HOME, '.chrome-agent-shell', 'stable-profile');
+    path.join(process.env.HOME, '.browser-agent-shell', 'stable-profile');
   const out = provisionProfile({ profileDir, extensionPath: path.join(root, 'extension') });
   console.log(JSON.stringify({ profileDir, ...out }, null, 2));
 }

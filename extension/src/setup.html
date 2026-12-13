@@ -3,12 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Set up Chrome Agent Shell</title>
+    <title>Set up Browser Agent Shell</title>
     <link rel="stylesheet" href="panel.css" />
     <link rel="stylesheet" href="setup.css" />
   </head>
   <body class="doc">
-    <h1>Set up Chrome Agent Shell</h1>
+    <h1>Set up Browser Agent Shell</h1>
 
     <p class="lede">
       This extension is the hands: it can click, type and read inside your browser.
@@ -38,10 +38,10 @@
     <h2>2. Install the daemon</h2>
 
     <h3>With Homebrew (macOS)</h3>
-    <pre><code>brew tap chrome-agent-shell/chrome-agent-shell
-brew trust chrome-agent-shell/chrome-agent-shell
-brew install chrome-agent-shell
-chrome-agent-shell-setup</code></pre>
+    <pre><code>brew tap browser-agent-shell/browser-agent-shell
+brew trust browser-agent-shell/browser-agent-shell
+brew install browser-agent-shell
+browser-agent-shell-setup</code></pre>
     <p>
       <code>brew trust</code> is not optional. Homebrew refuses to load a formula
       from a tap outside the official set until you say you trust it, and without
@@ -49,15 +49,15 @@ chrome-agent-shell-setup</code></pre>
       tap".
     </p>
     <p>
-      <code>chrome-agent-shell-setup</code> is a separate command because it is the
+      <code>browser-agent-shell-setup</code> is a separate command because it is the
       only part that needs a privileged write: it puts a manifest into each
       browser's <code>NativeMessagingHosts</code> folder. Run
-      <code>chrome-agent-shell-setup --dry-run</code> first to see the paths.
+      <code>browser-agent-shell-setup --dry-run</code> first to see the paths.
     </p>
 
     <h3>From a clone (any platform)</h3>
-    <pre><code>git clone https://github.com/chrome-agent-shell/chrome-agent-shell
-cd chrome-agent-shell
+    <pre><code>git clone https://github.com/browser-agent-shell/browser-agent-shell
+cd browser-agent-shell
 sh install.sh</code></pre>
     <p>
       The same three steps, without Homebrew's Node. Add
@@ -74,7 +74,7 @@ sh install.sh</code></pre>
     </ul>
     <p>
       It does not create the pairing secret. The daemon writes that on first start,
-      into <code>~/.chrome-agent-shell/session.json</code> with mode 0600, and the
+      into <code>~/.browser-agent-shell/session.json</code> with mode 0600, and the
       host hands it to the extension over the messaging channel. One writer, one
       place, nothing to keep in sync by hand.
     </p>
@@ -92,7 +92,7 @@ sh install.sh</code></pre>
     <p>
       To run it in a terminal instead, so you can watch its output:
     </p>
-    <pre><code>chrome-agent-shell</code></pre>
+    <pre><code>browser-agent-shell</code></pre>
     <p>From a clone: <code>node daemon/mcp/server.mjs</code>.</p>
     <p>
       Leave it running. The extension polls it, so the panel changes by itself the
@@ -102,7 +102,7 @@ sh install.sh</code></pre>
 
     <h2>4. Point your MCP client at it</h2>
     <p>For Claude Code, add the server once:</p>
-    <pre><code>claude mcp add chrome-agent-shell -- node /path/to/daemon/mcp/server.mjs</code></pre>
+    <pre><code>claude mcp add browser-agent-shell -- node /path/to/daemon/mcp/server.mjs</code></pre>
     <p>
       Other clients take the same shape: a stdio command that starts
       <code>daemon/mcp/server.mjs</code>. There is no port to open and no URL to
@@ -122,7 +122,7 @@ sh install.sh</code></pre>
 
       <dt>The relay is installed but nothing is listening</dt>
       <dd>
-        The daemon is not running. Start it with <code>chrome-agent-shell</code> and
+        The daemon is not running. Start it with <code>browser-agent-shell</code> and
         leave that terminal open.
       </dd>
 
@@ -148,10 +148,10 @@ sh install.sh</code></pre>
     </p>
 
     <h2>Uninstall</h2>
-    <pre><code>chrome-agent-shell-setup --uninstall
-brew uninstall chrome-agent-shell
-brew untap chrome-agent-shell/chrome-agent-shell
-rm -rf ~/.chrome-agent-shell</code></pre>
+    <pre><code>browser-agent-shell-setup --uninstall
+brew uninstall browser-agent-shell
+brew untap browser-agent-shell/browser-agent-shell
+rm -rf ~/.browser-agent-shell</code></pre>
     <p>
       From a clone instead: <code>sh install.sh --uninstall</code>. The last line
       removes the pairing secret and the session file; leave it out if you plan to

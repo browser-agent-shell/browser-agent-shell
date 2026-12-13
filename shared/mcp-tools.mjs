@@ -24,7 +24,7 @@
 // daemon/README.md § "Tool surface" and tests/unit/tools-schema.test.mjs.
 
 export const PROTOCOL_VERSION = '2025-06-18';
-export const SERVER_NAME = 'chrome-agent-shell';
+export const SERVER_NAME = 'browser-agent-shell';
 
 const TAB_ID = {
   type: 'integer',
@@ -592,7 +592,7 @@ export const TOOLS = [
       + 'dialog. Pass `ref` of the control a person would click (preferred: the picker is intercepted '
       + 'and the files go to the exact node it would have used), or `selector` when there is no '
       + 'visible control. Not a form submit. Files under credential stores (~/.ssh, '
-      + '~/.chrome-agent-shell and the like) are refused: an upload makes a local file readable by the '
+      + '~/.browser-agent-shell and the like) are refused: an upload makes a local file readable by the '
       + 'page. For a page that only accepts a drop, use page_drop_files.',
     annotations: ACT,
     inputSchema: {

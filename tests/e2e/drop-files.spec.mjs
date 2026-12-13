@@ -105,7 +105,7 @@ test('G-DropFiles: a dropzone-only uploader receives the files', async (t) => {
 
   // 4. The credential floor is shared with page_upload.
   await assert.rejects(
-    () => swCall(env.sw, 'pageDropFiles', { tabId, x: point.x, y: point.y, paths: [path.join(os.homedir(), '.chrome-agent-shell', 'secret')] }),
+    () => swCall(env.sw, 'pageDropFiles', { tabId, x: point.x, y: point.y, paths: [path.join(os.homedir(), '.browser-agent-shell', 'secret')] }),
     /credential store/i,
   );
 

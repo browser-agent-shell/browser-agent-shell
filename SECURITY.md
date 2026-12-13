@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report privately, through GitHub's
-[private advisory form](https://github.com/chrome-agent-shell/chrome-agent-shell/security/advisories/new).
+[private advisory form](https://github.com/browser-agent-shell/browser-agent-shell/security/advisories/new).
 Please do not open a public issue for a security problem.
 
 Include what you did, what happened, and what you think an attacker could achieve.
@@ -36,7 +36,7 @@ The threat model here is narrow and specific. What matters:
 - **Chrome's own debugging notice.** The "started debugging this browser" banner
   cannot be suppressed. That is Chrome working as intended.
 - **Anything requiring an already-compromised machine.** If an attacker can run
-  code as you, they can read `~/.chrome-agent-shell/` and the secret with it.
+  code as you, they can read `~/.browser-agent-shell/` and the secret with it.
   That is a boundary this project cannot move.
 - **Sites you granted.** Once you allow an origin, the agent may act there as you.
 

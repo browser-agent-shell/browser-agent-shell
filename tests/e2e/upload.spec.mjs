@@ -85,9 +85,9 @@ test('G-Upload: page_upload fills a hidden file input, and refuses credential pa
 
   // The floor: a path inside the pairing secret's directory never reaches the page.
   await assert.rejects(
-    () => swCall(env.sw, 'pageUpload', { tabId, paths: [path.join(os.homedir(), '.chrome-agent-shell', 'secret')] }),
+    () => swCall(env.sw, 'pageUpload', { tabId, paths: [path.join(os.homedir(), '.browser-agent-shell', 'secret')] }),
     /credential store/i,
-    'a path inside ~/.chrome-agent-shell is refused',
+    'a path inside ~/.browser-agent-shell is refused',
   );
   await assert.rejects(
     () => swCall(env.sw, 'pageUpload', { tabId, paths: [path.join(os.homedir(), '.ssh', 'id_ed25519')] }),

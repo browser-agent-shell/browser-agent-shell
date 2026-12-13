@@ -7,7 +7,7 @@
 // enough to correlate two calls with identical arguments, not enough to recover
 // them.
 //
-// Path: CAS_AUDIT_PATH, else ~/.chrome-agent-shell/audit.jsonl.
+// Path: CAS_AUDIT_PATH, else ~/.browser-agent-shell/audit.jsonl.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -33,7 +33,7 @@ const REFUSAL_CODES = new Set([
 export function auditPath() {
   const fromEnv = process.env.CAS_AUDIT_PATH;
   if (typeof fromEnv === 'string' && fromEnv.length > 0) return fromEnv;
-  return path.join(os.homedir(), '.chrome-agent-shell', 'audit.jsonl');
+  return path.join(os.homedir(), '.browser-agent-shell', 'audit.jsonl');
 }
 
 /** JSON with object keys sorted at every depth, so equal args hash equally. */

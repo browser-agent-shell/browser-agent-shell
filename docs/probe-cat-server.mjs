@@ -5,7 +5,7 @@ const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><style>
   h1{font-size:14px;margin:0 0 8px;font-weight:650}
   canvas{background:#fff;border:1px solid #c9d3da;border-radius:8px;display:block}
 </style></head><body><div class="wrap">
-  <h1>chrome-agent-shell — agent cursor draws a cat</h1>
+  <h1>browser-agent-shell — agent cursor draws a cat</h1>
   <canvas id="c" width="1080" height="640"></canvas>
 </div>
 <script>

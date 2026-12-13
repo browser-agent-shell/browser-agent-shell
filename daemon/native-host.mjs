@@ -3,7 +3,7 @@
 // anyone typing a secret.
 //
 // Chrome starts this process when the extension calls
-// `chrome.runtime.connectNative('com.chrome_agent_shell')`. It reads the daemon's
+// `chrome.runtime.connectNative('com.browser_agent_shell')`. It reads the daemon's
 // session file (written 0600 by `daemon/session.mjs`) and answers with the port and
 // secret. The extension then talks to the daemon over loopback HTTP as usual.
 //
@@ -120,7 +120,7 @@ async function answer(request) {
       message:
         `${session ? 'The recorded daemon is no longer running' : 'No daemon is running'} and it ` +
         `could not be started (${started.message}). Expected ${sessionPath()}. ` +
-        'Start it once by hand: chrome-agent-shell',
+        'Start it once by hand: browser-agent-shell',
     };
   }
 

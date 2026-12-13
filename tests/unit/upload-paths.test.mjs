@@ -15,8 +15,10 @@ const home = os.homedir();
 
 test('every credential location in the deny list is actually refused', () => {
   const mustBlock = [
+    path.join(home, '.browser-agent-shell', 'secret'),
+    path.join(home, '.browser-agent-shell', 'audit.jsonl'),
+    // An install from before the rename keeps its secret here.
     path.join(home, '.chrome-agent-shell', 'secret'),
-    path.join(home, '.chrome-agent-shell', 'audit.jsonl'),
     path.join(home, '.ssh', 'id_rsa'),
     path.join(home, '.ssh', 'config'),
     path.join(home, '.aws', 'credentials'),
@@ -71,6 +73,6 @@ test('the cap is ten files', () => {
 
 test('a Windows path is checked by the same rules', () => {
   // Backslashes are normalised, so the secret is caught on Windows too.
-  assert.ok(uploadRefusal('C:\\Users\\dev\\.chrome-agent-shell\\secret'));
+  assert.ok(uploadRefusal('C:\\Users\\dev\\.browser-agent-shell\\secret'));
   assert.equal(uploadRefusal('C:\\Users\\dev\\Pictures\\shot.png'), null);
 });

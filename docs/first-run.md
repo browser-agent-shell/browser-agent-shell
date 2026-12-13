@@ -15,7 +15,7 @@ với 40 tab đang mở.
 ## 1. Load extension (một lần)
 
 ```sh
-cd ~/Self-Works/chrome-agent-shell
+cd ~/Self-Works/browser-agent-shell
 node scripts/build.mjs      # kiểm manifest + đóng gói; in sha256
 ```
 
@@ -79,7 +79,7 @@ sh scripts/install-native-host.sh             # ghi manifest cho 4 browser
 ```
 
 Script này làm đúng hai việc: `chmod +x` cho `daemon/native-host.mjs`, và ghi
-`com.chrome_agent_shell.json` vào `NativeMessagingHosts/` của Chrome / Chromium /
+`com.browser_agent_shell.json` vào `NativeMessagingHosts/` của Chrome / Chromium /
 Edge / Brave (mỗi manifest chỉ cho đúng một extension ID).
 
 Sau đó, mỗi lần dùng:
@@ -88,7 +88,7 @@ Sau đó, mỗi lần dùng:
 npm run daemon
 ```
 
-Daemon ghi `~/.chrome-agent-shell/session.json` (quyền `0600`) chứa port và secret.
+Daemon ghi `~/.browser-agent-shell/session.json` (quyền `0600`) chứa port và secret.
 Extension tự hỏi host khi khởi động và tự nối — **không ai gõ secret**.
 
 Kiểm nhanh xem host trả đúng không (thay đường dẫn repo của bạn):

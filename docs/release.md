@@ -6,7 +6,7 @@ documented because it is the one with real risk.
 ## 1. Unpacked — recommended for this version
 
 ```sh
-node scripts/build.mjs          # writes dist/chrome-agent-shell-<version>.zip + sha256
+node scripts/build.mjs          # writes dist/browser-agent-shell-<version>.zip + sha256
 ```
 
 Or load the directory directly, without building:
@@ -77,7 +77,7 @@ node extension/src/install-host.mjs --dry-run       # print what would be writte
 ```
 
 The host executable exists: `daemon/native-host.mjs`. It answers one request —
-"where is the daemon?" — by reading `~/.chrome-agent-shell/session.json`, which the
+"where is the daemon?" — by reading `~/.browser-agent-shell/session.json`, which the
 daemon writes with mode 0600. The secret therefore travels from daemon to extension
 through a file only the user can read, never through a shell or a chat message.
 

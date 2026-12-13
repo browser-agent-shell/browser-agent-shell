@@ -139,7 +139,7 @@ const BRIDGE_COPY = {
   },
   'host-error': {
     lede: 'The relay is installed but did not answer when the extension asked it where the daemon is.',
-    detail: 'Run chrome-agent-shell-setup --dry-run to check the paths it wrote, then restart Chrome.',
+    detail: 'Run browser-agent-shell-setup --dry-run to check the paths it wrote, then restart Chrome.',
   },
   unauthorized: {
     lede: 'The daemon answered and refused this extension. The pairing secret on the two sides does not match.',
@@ -192,7 +192,7 @@ function renderSetup() {
     els.setupStep1Note.textContent =
       'The native host starts it for you; press Check again. To run it yourself, use the command below.';
     els.setupCmd.textContent =
-      platform === 'macos' ? 'chrome-agent-shell' : 'node daemon/mcp/server.mjs --serve';
+      platform === 'macos' ? 'browser-agent-shell' : 'node daemon/mcp/server.mjs --serve';
   } else {
     els.setupStep1Title.textContent = 'Install the daemon';
     els.setupStep1Note.textContent = {
@@ -202,19 +202,19 @@ function renderSetup() {
     }[platform];
     els.setupCmd.textContent = {
       macos: [
-        'brew tap chrome-agent-shell/chrome-agent-shell',
-        'brew trust chrome-agent-shell/chrome-agent-shell',
-        'brew install chrome-agent-shell',
-        'chrome-agent-shell-setup',
+        'brew tap browser-agent-shell/browser-agent-shell',
+        'brew trust browser-agent-shell/browser-agent-shell',
+        'brew install browser-agent-shell',
+        'browser-agent-shell-setup',
       ].join('\n'),
       // Windows has no Homebrew, and no NativeMessagingHosts folder: the script
       // writes a launcher, writes the manifest, and registers it in the registry.
       windows: [
-        'git clone https://github.com/chrome-agent-shell/chrome-agent-shell',
-        'cd chrome-agent-shell',
+        'git clone https://github.com/browser-agent-shell/browser-agent-shell',
+        'cd browser-agent-shell',
         'powershell -ExecutionPolicy Bypass -File scripts\\install-windows.ps1',
       ].join('\n'),
-      linux: 'git clone https://github.com/chrome-agent-shell/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh',
+      linux: 'git clone https://github.com/browser-agent-shell/browser-agent-shell\ncd browser-agent-shell\nsh install.sh',
     }[platform];
   }
 }

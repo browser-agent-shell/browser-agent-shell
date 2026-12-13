@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 export function stateDir(home = os.homedir()) {
-  return path.join(home, '.chrome-agent-shell');
+  return path.join(home, '.browser-agent-shell');
 }
 
 export function sessionPath(home = os.homedir()) {

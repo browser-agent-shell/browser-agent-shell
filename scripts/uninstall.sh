@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uninstall chrome-agent-shell cleanly.
+# Uninstall browser-agent-shell cleanly.
 #
 # Removes: native messaging host manifests for four browsers, the build output and
 # the stable test profile. Never touches the user's tabs, their profile, or any
@@ -13,7 +13,7 @@ set -eu
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
-HOST_NAME="com.chrome_agent_shell.agent"
+HOST_NAME="com.browser_agent_shell"
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 
 paths=""
@@ -33,12 +33,12 @@ add "$HOME/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/$HOST_NAME.j
 
 # Build output and the stable-run profile created by the test harness.
 add "$ROOT/dist"
-add "$HOME/.chrome-agent-shell/stable-profile"
+add "$HOME/.browser-agent-shell/stable-profile"
 
 # Audit log the daemon wrote.
-add "$HOME/.chrome-agent-shell/audit.jsonl"
+add "$HOME/.browser-agent-shell/audit.jsonl"
 
-echo "chrome-agent-shell uninstall — $( [ "$DRY" = 1 ] && echo 'dry run, nothing will be removed' || echo 'removing')"
+echo "browser-agent-shell uninstall — $( [ "$DRY" = 1 ] && echo 'dry run, nothing will be removed' || echo 'removing')"
 echo
 
 found=0

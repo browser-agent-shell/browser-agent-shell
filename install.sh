@@ -1,20 +1,20 @@
 #!/bin/sh
-# Install what chrome-agent-shell needs on this machine.
+# Install what browser-agent-shell needs on this machine.
 #
 # What this does, in full, and nothing else:
 #
 #   1. checks that Node 22 or newer exists, and stops with a clear message if not
-#   2. writes ~/.chrome-agent-shell/native-host.sh, an absolute-path launcher Chrome
+#   2. writes ~/.browser-agent-shell/native-host.sh, an absolute-path launcher Chrome
 #      can exec (Chrome gives a native host a minimal PATH, so `node` alone is not
 #      enough)
 #   3. registers that launcher as a native messaging host for Chrome, Chromium, Edge
 #      and Brave, each allowing exactly one extension id
 #
 # It does not touch your Chrome profile, your tabs, your bookmarks, or any file
-# outside ~/.chrome-agent-shell and the browsers' NativeMessagingHosts folders.
+# outside ~/.browser-agent-shell and the browsers' NativeMessagingHosts folders.
 #
 # The pairing secret is not made here. The daemon writes it on first start, into
-# ~/.chrome-agent-shell/session.json with mode 0600, and the native host hands it to
+# ~/.browser-agent-shell/session.json with mode 0600, and the native host hands it to
 # the extension over the messaging channel. One writer, one place.
 #
 # Usage:

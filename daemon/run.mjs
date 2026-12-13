@@ -102,7 +102,7 @@ export async function startDaemon({
       throw Object.assign(
         new Error(
           `Port ${port} is already in use, and no running daemon published a session file. ` +
-            'Start the daemon once (chrome-agent-shell) or free the port.',
+            'Start the daemon once (browser-agent-shell) or free the port.',
         ),
         { code: 'PORT_IN_USE' },
       );
@@ -168,7 +168,7 @@ export async function startDaemon({
   // Publish the session file only for the daemon the extension should actually
   // talk to. A test or second daemon on an ephemeral port must not overwrite - and
   // then delete on exit - the real one's file. That happened: running the gate
-  // suite wiped ~/.chrome-agent-shell/session.json out from under a live daemon,
+  // suite wiped ~/.browser-agent-shell/session.json out from under a live daemon,
   // and the extension silently lost its bridge.
   const sessionFile = publishesSession
     ? writeSession({ port: bridge.port ?? port, secret: adopted.secret, version: bridge.version })

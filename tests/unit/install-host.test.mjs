@@ -31,7 +31,7 @@ test('extension id comes from the manifest key, so it never changes', () => {
 
 test('manifests exist for Chrome, Chromium, Edge and Brave on macOS', () => {
   const home = '/Users/tester';
-  const hostPath = '/opt/chrome-agent-shell/native-host.mjs';
+  const hostPath = '/opt/browser-agent-shell/native-host.mjs';
   const manifests = buildHostManifests({ extensionPath: EXTENSION, hostPath, platform: 'darwin', home });
 
   const files = Object.keys(manifests);
@@ -57,7 +57,7 @@ test('manifests exist for the four Linux browsers', () => {
   const home = '/home/tester';
   const manifests = buildHostManifests({
     extensionPath: EXTENSION,
-    hostPath: '/usr/local/lib/chrome-agent-shell/native-host.mjs',
+    hostPath: '/usr/local/lib/browser-agent-shell/native-host.mjs',
     platform: 'linux',
     home,
   });
@@ -127,7 +127,7 @@ test('the CLI --dry-run prints manifests and writes nothing', () => {
 
 test('windows: registrations cover four browsers, per user, with the host name as the value', async () => {
   const { buildWindowsRegistrations } = await import('../../extension/src/install-host.mjs');
-  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\com.chrome_agent_shell.json';
+  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\browser-agent-shell\\com.browser_agent_shell.json';
   const plan = buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath });
 
   assert.equal(plan.length, 4, `expected four browsers, got ${plan.length}`);
@@ -154,7 +154,7 @@ test('windows: registrations cover four browsers, per user, with the host name a
 test('windows: a relative manifest path is refused, because Chrome resolves it itself', async () => {
   const { buildWindowsRegistrations } = await import('../../extension/src/install-host.mjs');
   assert.throws(
-    () => buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath: 'com.chrome_agent_shell.json' }),
+    () => buildWindowsRegistrations({ extensionPath: EXTENSION, manifestPath: 'com.browser_agent_shell.json' }),
     /absolute Windows path/,
     'a relative path would register cleanly and fail when Chrome launches the host',
   );
@@ -180,8 +180,8 @@ test('windows: the registry keys in the PowerShell script match this module', as
 });
 
 test('windows: the plan JSON the script consumes is valid and complete', async () => {
-  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\com.chrome_agent_shell.json';
-  const hostPath = 'C:\\Users\\alex\\AppData\\Local\\chrome-agent-shell\\native-host.cmd';
+  const manifestPath = 'C:\\Users\\alex\\AppData\\Local\\browser-agent-shell\\com.browser_agent_shell.json';
+  const hostPath = 'C:\\Users\\alex\\AppData\\Local\\browser-agent-shell\\native-host.cmd';
 
   const out = spawnSync(
     process.execPath,

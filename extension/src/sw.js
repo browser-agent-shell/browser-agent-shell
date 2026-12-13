@@ -1,4 +1,4 @@
-// chrome-agent-shell service worker - the hub.
+// browser-agent-shell service worker - the hub.
 //
 // Everything the daemon and the e2e harness call goes through `__agentShell` at
 // the bottom of this file, so tests exercise the same path the product uses.

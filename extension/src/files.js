@@ -20,6 +20,9 @@ import { ERR, ShellError } from './const.js';
  * are both caught without pretending the two are the same string.
  */
 const UPLOAD_DENY = [
+  '/.browser-agent-shell/',
+  // The pre-rename directory. An install that upgrades rather than reinstalls keeps
+  // its pairing secret there, so dropping this line would make the old key uploadable.
   '/.chrome-agent-shell/',
   '/.ssh/',
   '/.aws/',

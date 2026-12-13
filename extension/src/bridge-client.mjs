@@ -12,7 +12,7 @@ import { push } from './log.js';
 
 const DEFAULTS = { port: 8899, host: '127.0.0.1', waitMs: 20000, retryMs: 1500 };
 /** Must match `name` in the host manifest written by extension/src/install-host.mjs. */
-export const NATIVE_HOST = 'com.chrome_agent_shell';
+export const NATIVE_HOST = 'com.browser_agent_shell';
 const ALARM = 'cas-bridge-poll';
 
 let config = { ...DEFAULTS };

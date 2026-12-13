@@ -331,7 +331,7 @@ test('MCP: initialize, tools/list, ping, and -32601 for an unknown method', asyn
   assert.equal(init.id, 1);
   assert.equal(init.result.protocolVersion, '2025-06-18');
   assert.ok(init.result.capabilities.tools);
-  assert.equal(init.result.serverInfo.name, 'chrome-agent-shell');
+  assert.equal(init.result.serverInfo.name, 'browser-agent-shell');
 
   await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }));
   assert.equal(sink.length, 0, 'notifications get no response');
