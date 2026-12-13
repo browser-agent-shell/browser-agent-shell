@@ -20,7 +20,7 @@ import * as downloads from './downloads.js';
 import * as files from './files.js';
 import * as wait from './wait.js';
 import { findElements, pageText as readPageText } from './find.js';
-import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
+import { hitTarget, hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
 import * as dbg from './debugger.js';
 import * as grant from './grant.js';
@@ -867,6 +867,7 @@ async function pageWaitFor({
   state = 'visible',
   quietMs = 500,
   timeoutMs = 10000,
+  sinceDocumentId,
 } = {}) {
   const started = Date.now();
   wait.assertWaitArgs({ kind, timeoutMs });
@@ -886,6 +887,56 @@ async function pageWaitFor({
   // wait that begins after the navigation already happened does not report the old page.
   const beforeDoc = kind === 'navigation' ? await refs.currentDocumentId(id).catch(() => null) : null;
 
+  // Navigation is decided by the browser here, not by the page.
+  //
+  // Measured on Wikipedia: clicking an in-page anchor link, then waiting for "navigation",
+  // returned ok with changed:false and an unchanged url - because the page-side wait only
+  // checks readyState, and a page that never navigated is already "complete". That is a
+  // success claim for something that did not happen, which is the one failure shape this
+  // project keeps finding and refusing.
+  //
+  // A new documentId is the evidence. sinceDocumentId lets a caller pass the one it saw
+  // before clicking, which is unambiguous; without it the wait starts now, and a navigation
+  // that already finished before the call is reported as already-done rather than waited for.
+  if (kind === 'navigation') {
+    const since = typeof sinceDocumentId === 'string' && sinceDocumentId.length > 0
+      ? sinceDocumentId
+      : beforeDoc;
+    const waited = await waitForNewDocument(id, since, timeoutMs);
+    const where = await refs.inject(id, wait.readDocument, []).catch(() => null);
+    if (!waited.changed) {
+      return {
+        tabId: id,
+        kind,
+        ok: false,
+        timedOut: true,
+        waitedMs: waited.waitedMs,
+        url: where?.url ?? null,
+        title: where?.title ?? null,
+        documentId: waited.documentId,
+        changed: false,
+        matched: { since, documentId: waited.documentId, url: where?.url ?? null },
+        note:
+          'No new document appeared. An in-page link or a same-document route change does not ' +
+          'create one; if the page really did navigate, pass the documentId a snapshot reported ' +
+          'before the click as sinceDocumentId.',
+      };
+    }
+    await logOk('page_wait_for', { tabId: id }, started, { kind, navigated: true });
+    return {
+      tabId: id,
+      kind,
+      ok: true,
+      timedOut: false,
+      waitedMs: waited.waitedMs,
+      url: where?.url ?? null,
+      title: where?.title ?? null,
+      documentId: waited.documentId,
+      changed: true,
+      matched: { since, documentId: waited.documentId },
+    };
+  }
+
   let networkQuiet = null;
   if (kind === 'idle') {
     // The network side is only visible from here: the page cannot see requests the browser
@@ -901,20 +952,6 @@ async function pageWaitFor({
 
   let payload = { ...result };
 
-  if (kind === 'navigation') {
-    // The document identity comes from the browser, not the page: chrome.webNavigation
-    // knows the documentId even before a snapshot has stored it, while the page-side
-    // store only exists after one.
-    const afterDoc = await refs.currentDocumentId(id).catch(() => null);
-    const where = await refs.inject(id, wait.readDocument, []).catch(() => null);
-    payload = {
-      ...payload,
-      url: where?.url ?? null,
-      title: where?.title ?? null,
-      documentId: afterDoc || null,
-      changed: Boolean(beforeDoc && afterDoc && beforeDoc !== afterDoc),
-    };
-  }
   if (kind === 'idle' && networkQuiet) {
     // Both halves have to agree: the DOM settled and the network settled.
     payload.ok = Boolean(payload.ok && networkQuiet.ok);
@@ -935,6 +972,34 @@ async function pageWaitFor({
     ...payload,
     timedOut: Boolean(payload.timedOut),
   };
+}
+
+/**
+ * Wait until the tab's top-frame document id is different from `since`.
+ *
+ * Polled from the worker rather than from the page, because the page cannot see its own
+ * document identity change: the old document is gone by the time the new one could answer.
+ * chrome.webNavigation is the browser's own record, so it survives the transition.
+ */
+async function waitForNewDocument(tabId, since, timeoutMs) {
+  const started = Date.now();
+  let current = await refs.currentDocumentId(tabId).catch(() => null);
+  // If there was no document id to compare against, the wait cannot distinguish "already
+  // navigated" from "never navigated", so it says so instead of guessing.
+  if (!since) {
+    return { changed: false, waitedMs: 0, documentId: current, reason: 'no-baseline' };
+  }
+  if (current && current !== since) {
+    return { changed: true, waitedMs: 0, documentId: current };
+  }
+  while (Date.now() - started < timeoutMs) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    current = await refs.currentDocumentId(tabId).catch(() => null);
+    if (current && current !== since) {
+      return { changed: true, waitedMs: Date.now() - started, documentId: current };
+    }
+  }
+  return { changed: false, waitedMs: Date.now() - started, documentId: current };
 }
 
 /**
@@ -1177,6 +1242,37 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
         { tabId: id, ref },
       );
     }
+
+    // Is the thing being clicked actually on top at that point?
+    //
+    // Measured: a click dispatched at a link's centre reported that link, but another element
+    // drawn over it received the click - the coordinate was right and the report was wrong.
+    // A sticky bar, a cookie banner or two stacked links all produce that, and the agent has no
+    // way to tell from "clicked <name>" that a different thing happened.
+    const hitCheck = await refs.inject(id, hitTarget, [{ ref, documentId: null }]).catch(() => null);
+    // A point that reaches the target is used instead of the raw centre: on a real page the
+    // centre was under a sticky header while the rest of the link was clickable.
+    if (hitCheck?.ok && hitCheck.reaches && Number.isFinite(hitCheck.x)) {
+      point = { x: hitCheck.x, y: hitCheck.y };
+    }
+    if (hitCheck?.ok && hitCheck.reaches === false) {
+      const covering = hitCheck.hit;
+      await push({
+        step: 'action',
+        tool: 'page_click',
+        outcome: 'refused',
+        code: 'COVERED',
+        message: `ref ${ref} is covered by <${covering?.tag ?? 'element'}>`,
+      });
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `Ref ${ref} ("${hitCheck.target?.name ?? resolved.name ?? resolved.tag}") is covered at its centre by ` +
+          `<${covering?.tag ?? 'an element'}>${covering?.name ? ` "${covering.name}"` : ''}` +
+          `${covering?.id ? ` (#${covering.id})` : ''}; clicking would hit that instead. ` +
+          'Scroll it clear, dismiss the overlay, or click the covering element deliberately by coordinate.',
+        { tabId: id, ref, covered: covering },
+      );
+    }
   }
 
   // Submit-shaped clicks always need an explicit confirmation, even on a
@@ -1257,6 +1353,30 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
       reasons: verdict.reasons,
     });
     throw new ShellError(ERR.SENSITIVE, verdict.message, { reasons: verdict.reasons, ref });
+  }
+
+  // The field has to be reachable at the point the click will land on.
+  //
+  // Measured: typing into an input covered by an overlay reported ok:true, the click landed on
+  // the overlay, and nothing was typed. The old result named the input because that is what was
+  // resolved, not because that is what received the click.
+  const hitCheck = await refs.inject(id, hitTarget, [{ ref, documentId: null }]).catch(() => null);
+  if (hitCheck?.ok && hitCheck.reaches === false) {
+    const covering = hitCheck.hit;
+    await push({
+      step: 'action',
+      tool: 'page_type',
+      outcome: 'refused',
+      code: 'COVERED',
+      message: `ref ${ref} is covered by <${covering?.tag ?? 'element'}>`,
+    });
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `Ref ${ref} is covered by <${covering?.tag ?? 'an element'}>` +
+        `${covering?.name ? ` "${covering.name}"` : ''}; nothing was typed, because the click ` +
+        'would land on that element instead. Dismiss the overlay or scroll the field clear.',
+      { tabId: id, ref, covered: covering },
+    );
   }
 
   // date, time, month, week, datetime-local, color and range ignore typed input: the
@@ -1497,7 +1617,14 @@ async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
   }
 
   if (!outcome?.ok) {
-    const offered = (outcome?.offered ?? []).map((o) => `${JSON.stringify(o.value)}=${JSON.stringify(o.label)}`).join(', ');
+    // An agent reads this message; a 250-option picker turned it into 1470 characters of
+    // option names, measured. Twelve with a count says what is there without eating the
+    // context the agent needs to decide anything else.
+    const all = outcome?.offered ?? [];
+    const shown = all.slice(0, 12).map((o) => `${JSON.stringify(o.value)}=${JSON.stringify(o.label)}`);
+    const offered = all.length > shown.length
+      ? `${shown.join(', ')}, and ${all.length - shown.length} more`
+      : shown.join(', ');
     const reasons = {
       'no-such-option': 'no option matches',
       'no-such-index': 'there is no option at that index',

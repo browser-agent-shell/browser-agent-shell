@@ -94,11 +94,20 @@ export async function resolve(tabId, ref) {
 
   const resolved = await inject(tabId, resolveRef, [{ ref, documentId }]);
   if (!resolved || resolved.stale) {
-    throw new ShellError(
-      ERR.STALE_REF,
-      `Ref ${ref} is stale (${resolved?.reason ?? 'unknown'}); take a new snapshot.`,
-      { tabId, ref, reason: resolved?.reason ?? 'unknown' },
-    );
+    const reason = resolved?.reason ?? 'unknown';
+    // Each reason sends the caller somewhere different, so each gets its own sentence.
+    const detail =
+      reason === 'no-such-ref'
+        ? `Ref ${ref} is not in the current snapshot (${resolved?.known ?? 0} refs in it). ` +
+          'Refs are issued per snapshot, so check the ref against the latest page_snapshot.'
+        : reason === 'document-changed'
+          ? `The page navigated since the snapshot that issued ${ref}; take a new snapshot.`
+          : reason === 'detached'
+            ? `The element behind ${ref} is no longer in the document; take a new snapshot.`
+            : reason === 'collected'
+              ? `The element behind ${ref} was released by the page; take a new snapshot.`
+              : `Ref ${ref} could not be resolved (${reason}); take a new snapshot.`;
+    throw new ShellError(ERR.STALE_REF, detail, { tabId, ref, reason });
   }
   return { ...resolved, documentId, snapshotId: known.snapshotId };
 }

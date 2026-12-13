@@ -304,6 +304,13 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     } catch {
       checkVisibility = null;
     }
+    // checkVisibility was measured and then ignored: a link with visibility:hidden still got a
+    // ref, because it has a box. Found on Wikipedia, where the collapsed left nav holds links
+    // that are laid out but invisible - the agent was handed refs to things no click can reach,
+    // and elementFromPoint correctly said something else was there.
+    if (checkVisibility === false) {
+      return { visible: false, reason: 'notVisible', checkVisibility };
+    }
     return { visible: true, reason: null, checkVisibility };
   }
 
@@ -515,7 +522,12 @@ export function resolveRef({ ref, documentId = '' } = {}) {
     return { stale: true, reason: 'document-changed', documentId: store.documentId };
   }
   const held = store.byRef.get(ref);
-  const el = held?.deref?.();
+  // A ref the snapshot never issued is a different mistake from one whose element the page
+  // has since let go, and the caller acts differently on each: "check the ref" versus "take
+  // a new snapshot". Measured from a probe: asking for e999999 reported "collected", which
+  // reads as though something had been there.
+  if (!held) return { stale: true, reason: 'no-such-ref', known: [...store.byRef.keys()].length };
+  const el = held.deref?.();
   if (!el) return { stale: true, reason: 'collected' };
   if (!el.isConnected) return { stale: true, reason: 'detached' };
 
@@ -1036,6 +1048,120 @@ export function selectOption({ ref, documentId, by, wanted }) {
     index: [...el.selectedOptions].map((o) => o.index),
     offered,
   };
+}
+
+/**
+ * Find a point where a click would actually reach the element a ref names.
+ *
+ * Measured, and it changed the design twice:
+ *
+ *   1. page_click dispatched at a link's centre and reported that link, while another element
+ *      drawn over it received the click - the report named the thing underneath. Sticky bars,
+ *      cookie banners and stacked links all produce that.
+ *   2. A strict "the centre must reach the target" rule then refused a real Wikipedia link
+ *      whose centre sat under the site's header while the rest of it was perfectly clickable.
+ *      A refusal that blocks a working click is its own kind of wrong.
+ *
+ * So: sample a few points inside the part of the element that is on screen, and take the first
+ * one that reaches it. Refuse only when no sample does, and then name what is in the way at the
+ * centre - which is now a fact rather than a guess.
+ *
+ * Self-contained, because executeScript drops module scope.
+ */
+export function hitTarget({ ref, documentId }) {
+  const store = globalThis.__agentShellRefs;
+  if (!store?.byRef) return { ok: false, reason: 'no-snapshot' };
+  if (documentId && store.documentId !== documentId) return { ok: false, reason: 'document-changed' };
+  const held = store.byRef.get(ref);
+  if (!held) return { ok: false, reason: 'no-such-ref' };
+  const target = held.deref?.();
+  if (!target) return { ok: false, reason: 'collected' };
+  if (!target.isConnected) return { ok: false, reason: 'detached' };
+
+  const describe = (el) => (el ? {
+    tag: el.tagName ? el.tagName.toLowerCase() : null,
+    name: (el.getAttribute?.('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    id: el.id || null,
+  } : null);
+
+  const rect = target.getBoundingClientRect();
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+
+  // The part of the element a person could actually see.
+  const left = Math.max(rect.left, 0);
+  const right = Math.min(rect.right, vw);
+  const top = Math.max(rect.top, 0);
+  const bottom = Math.min(rect.bottom, vh);
+  if (right <= left || bottom <= top) {
+    return { ok: false, reason: 'not-in-viewport', target: describe(target) };
+  }
+
+  const fractions = [
+    [0.5, 0.5], [0.5, 0.25], [0.5, 0.75], [0.25, 0.5], [0.75, 0.5], [0.25, 0.25], [0.75, 0.75],
+  ];
+
+  const sample = () => {
+    const r = target.getBoundingClientRect();
+    const l = Math.max(r.left, 0);
+    const rr = Math.min(r.right, window.innerWidth);
+    const t = Math.max(r.top, 0);
+    const b = Math.min(r.bottom, window.innerHeight);
+    if (rr <= l || b <= t) return { found: null, blocked: null, empty: true };
+    let blocked = null;
+    for (const [fx, fy] of fractions) {
+      const x = l + (rr - l) * fx;
+      const y = t + (b - t) * fy;
+      const hit = document.elementFromPoint(x, y);
+      if (!hit) continue;
+      if (reaches(hit, target)) return { found: { x, y, hit: describe(hit) }, blocked, empty: false };
+      if (!blocked) blocked = { x, y, hit: describe(hit) };
+    }
+    return { found: null, blocked, empty: false };
+  };
+
+  let outcome = sample();
+
+  // Nothing reached it. The most common reason on a real page is position, not an overlay: after
+  // scrollIntoView the element can sit right under a sticky header, so every point of it is
+  // covered by that header and nothing else. Scrolling it to the middle of the viewport once
+  // distinguishes "hidden behind something" from "parked under the sticky bar" - measured on
+  // Wikipedia, where a perfectly clickable sidebar link was refused for exactly this.
+  if (!outcome.found && !outcome.empty) {
+    try {
+      target.scrollIntoView({ block: 'center', inline: 'center' });
+    } catch {
+      /* a detached or unusual element: keep the first measurement */
+    }
+    const second = sample();
+    if (second.found) outcome = { ...second, scrolled: true };
+  }
+
+  if (outcome.found) {
+    return { ok: true, x: outcome.found.x, y: outcome.found.y, reaches: true, hit: outcome.found.hit, scrolled: Boolean(outcome.scrolled) };
+  }
+  if (outcome.empty) return { ok: false, reason: 'not-in-viewport', target: describe(target) };
+
+  return {
+    ok: true,
+    x: outcome.blocked?.x ?? left + (right - left) / 2,
+    y: outcome.blocked?.y ?? top + (bottom - top) / 2,
+    reaches: false,
+    hit: outcome.blocked?.hit ?? null,
+    target: describe(target),
+  };
+
+  function reaches(candidate, node) {
+    if (candidate === node || node.contains(candidate)) return true;
+    // An ancestor receiving the point is the same control in practice: a padded wrapper can be
+    // the topmost node while the click bubbles into it.
+    let up = node.parentElement;
+    for (let depth = 0; up && depth < 6; depth += 1) {
+      if (up === candidate) return true;
+      up = up.parentElement;
+    }
+    return false;
+  }
 }
 
 export function hitTest({ x, y }) {

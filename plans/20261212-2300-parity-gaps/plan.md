@@ -226,3 +226,71 @@ Tool surface: **36**. Unit **85**. Mười bốn gate của đợt này chạy c
 - Phase 17 lo `DragData.files` có thể không dùng được → có, và là drag thật; nhánh dự phòng
   `DataTransfer` tổng hợp **không cần**, nên không có trong cây.
 - Phase 20 giả định có thể grant permission → không; trả `UNSUPPORTED` thay vì giả vờ.
+
+---
+
+## 9. Smoke trên trang thật, và ba cải thiện (2026-12-13)
+
+Sáu phase trước chạy gate trên trang do chính người viết tool viết ra. Điều đó chứng minh tool
+làm đúng thiết kế; nó không chứng minh thiết kế gặp được trang do người khác viết. Nên có thêm
+hai file **không phải gate**:
+
+- `tests/e2e/smoke-real-sites.spec.mjs` — Wikipedia, MDN, một demo `<select>` của W3Schools.
+- `tests/e2e/probe-real-edge.spec.mjs` — `idle` trên trang thật, `navigation` qua link thật, chất
+  lượng message khi gọi sai, và select 250 option.
+
+Kết quả đo:
+
+```
+wait   fast 0ms (đã có) | missing 705ms (hạn 700) | text 1ms
+select  250 option → snapshot 50 + optionsTruncated, chọn được value ngoài danh sách đã cắt
+fullPage 12335px trên MDN; PDF 1.12 MB
+idle  844ms với quietMs 500, inFlight 0
+```
+
+### Ba lỗi thật, tìm bằng cách chạy trên trang thật
+
+1. **`page_wait_for` kind `navigation` báo `ok: true` khi không có navigation nào.**
+   Click một anchor trong trang (Wikipedia "Contents"), URL không đổi, `changed: false` — mà tool
+   vẫn ok, vì phần chờ trong trang chỉ kiểm `readyState === 'complete'`, và trang không đi đâu thì
+   đã "complete" từ đầu. Giờ: so **documentId** do `chrome.webNavigation` trả, thêm tham số
+   `sinceDocumentId` để caller truyền documentId nó thấy trước khi click; không có document mới →
+   `ok:false, timedOut:true` kèm lời giải thích rằng anchor trong trang không tạo document.
+
+2. **`page_click` báo đúng tên ref trong khi click trúng element khác.** Hai link chồng nhau (đời
+   thật: sticky bar, cookie banner) — toạ độ đúng, báo cáo sai. Giờ `hitTarget` lấy mẫu tới 7 điểm
+   trong phần nhìn thấy của element và dùng điểm đầu tiên chạm được nó; chỉ từ chối khi **không
+   điểm nào** chạm tới, và khi đó nêu tên element đang che.
+
+   Bản đầu của phép kiểm này quá chặt: từ chối một link Wikipedia bị header che *một phần* nhưng
+   phần còn lại click được. Một lời từ chối chặn một click vốn chạy được cũng là sai.
+
+3. **`page_type` vào ô bị che trả `ok: true` và không gõ được gì.** Click trúng overlay, ô giữ
+   nguyên rỗng, kết quả vẫn nói thành công. Giờ dùng cùng `hitTarget` và từ chối trước khi click.
+
+4. **Walker phát ref cho element `visibility:hidden`.** Đo trên Wikipedia: 151 dòng trong một
+   snapshot có ref nhưng không ai click được — link trong sidebar đang thu gọn, có box, `visibility:
+   hidden`. Tệ hơn: `checkVisibility()` đã được **đo rồi bỏ qua**. Giờ kết quả đó được dùng:
+   `checkVisibility() === false` → không ref, `hidden: true`, đếm vào `skipped.notVisible`.
+
+   Đây là gốc rễ của cả 2 và 3 ở trên: `page_click` báo trúng một link mà `elementFromPoint` trả
+   về banner phía sau, vì link đó thật ra không nhìn thấy. Sửa gốc rễ xong thì phép kiểm điểm chạm
+   cũng hết báo sai.
+
+### Hai cải thiện về message
+
+- Ref không tồn tại từng báo `"collected"` (đọc như thể từng có gì đó ở đó). Giờ là
+  `"not in the current snapshot (N refs in it); refs are issued per snapshot"`, tách khỏi
+  `collected` / `detached` / `document-changed`.
+- Lỗi "label không tồn tại" từng dài **1470 ký tự** khi select có 250 option — với một agent thì đó
+  là ngân sách context bị đốt để đọc tên option. Giờ 12 option + `and N more`: 523 ký tự, đo lại.
+
+### Gate mới
+
+`tests/e2e/hit-target.spec.mjs` (G-HitTarget): che toàn phần → từ chối và nêu tên; che một phần →
+vẫn click được ở điểm chạm tới; `pointer-events:none` → không cản; `page_type` trên ô bị che →
+từ chối, trên ô bình thường → gõ được.
+
+`tests/e2e/visibility.spec.mjs` (G-Visible): `visibility:hidden` và `opacity:0` → có dòng, không
+ref, `hidden: true`; `display:none` → có dòng, không ref (luật cũ cho element không có box);
+element bình thường vẫn có ref; `skipped.notVisible` đếm đúng.

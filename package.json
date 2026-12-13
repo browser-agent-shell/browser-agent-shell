@@ -47,7 +47,9 @@
     "test:permissions": "node --test tests/e2e/permissions.spec.mjs",
     "test:full-page": "node --test tests/e2e/full-page.spec.mjs",
     "test:pdf": "node --test tests/e2e/pdf.spec.mjs",
-    "test:clipboard": "node --test tests/e2e/clipboard.spec.mjs"
+    "test:clipboard": "node --test tests/e2e/clipboard.spec.mjs",
+    "test:hit-target": "node --test tests/e2e/hit-target.spec.mjs",
+    "test:visibility": "node --test tests/e2e/visibility.spec.mjs"
   },
   "devDependencies": {
     "playwright": "^1.64.0"

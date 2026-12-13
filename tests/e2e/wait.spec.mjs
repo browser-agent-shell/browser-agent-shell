@@ -22,12 +22,15 @@ import { launchWithExtension, startServer, swCall } from './_harness.mjs';
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wait page</title>
 <style>body{margin:16px;font:14px system-ui}
 #late{position:absolute;left:20px;top:200px}#text{position:absolute;left:20px;top:240px}
-a{position:absolute;left:20px;top:300px}</style></head><body>
+a{position:absolute;left:20px}
+#go{top:300px}#hash{top:330px}</style></head><body>
 <h1>wait page</h1>
 <div id="early">already here</div>
 <div id="late">not yet</div>
 <div id="text">nothing</div>
 <a id="go" href="/next">go to next page</a>
+<a id="hash" href="#bottom">jump down</a>
+<div id="bottom" style="position:absolute;top:600px">bottom</div>
 <script>
   setTimeout(() => {
     const el = document.createElement('span');
@@ -99,16 +102,45 @@ test('G-Wait: conditions are waited for, and a timeout says what it saw', async 
   assert.equal(text.ok, true);
   assert.ok(text.waitedMs < 5000);
 
-  // 4. Navigation: new url and a different documentId.
+  // 4. Navigation: a new document, identified against the one before the click.
   const before = await swCall(env.sw, 'pageSnapshot', { tabId });
   const go = before.outline.find((i) => i.name === 'go to next page');
   await swCall(env.sw, 'pageClick', { tabId, ref: go.ref });
-  const nav = await swCall(env.sw, 'pageWaitFor', { tabId, kind: 'navigation', timeoutMs: 10000 });
+  const nav = await swCall(env.sw, 'pageWaitFor', {
+    tabId,
+    kind: 'navigation',
+    sinceDocumentId: before.documentId,
+    timeoutMs: 10000,
+  });
   assert.equal(nav.ok, true);
   assert.match(nav.url, /\/next$/, 'reports the destination');
   assert.equal(nav.title, 'next page');
   assert.ok(nav.documentId, 'and the new documentId');
   assert.notEqual(nav.documentId, before.documentId, 'which differs from the old document');
+
+  // 4b. An in-page anchor is not a navigation, and saying ok for it would be a lie.
+  const anchorPage = await env.newPage(server.url);
+  const anchorTab = await env.sw.evaluate(async (origin) => {
+    const tabs = await chrome.tabs.query({});
+    const matching = tabs.filter((tb) => (tb.url ?? '').startsWith(origin));
+    return matching.at(-1)?.id ?? null;
+  }, server.origin);
+  await swCall(env.sw, 'tabsSelect', anchorTab);
+  const anchorSnap = await swCall(env.sw, 'pageSnapshot', { tabId: anchorTab });
+  const hash = anchorSnap.outline.find((i) => i.name === 'jump down');
+  assert.ok(hash?.ref, 'the in-page link has a ref');
+  await swCall(env.sw, 'pageClick', { tabId: anchorTab, ref: hash.ref });
+  const noNav = await swCall(env.sw, 'pageWaitFor', {
+    tabId: anchorTab,
+    kind: 'navigation',
+    sinceDocumentId: anchorSnap.documentId,
+    timeoutMs: 900,
+  });
+  assert.equal(noNav.ok, false, 'an in-page anchor is not a navigation');
+  assert.equal(noNav.timedOut, true);
+  assert.equal(noNav.changed, false);
+  assert.match(noNav.note, /in-page|same-document/i, 'and says why it is not one');
+  await anchorPage.close().catch(() => {});
 
   // 5. idle waits for network quiet, not a bare timer.
   const idleTab = await env.sw.evaluate(async (origin) => {

@@ -698,8 +698,10 @@ export const TOOLS = [
     description:
       'Wait until a condition holds, instead of sleeping for a guessed duration. Kinds: '
       + '"selector" (an element reaches a state: visible, hidden, attached), "text" (text appears in '
-      + 'the page), "idle" (DOM and network both quiet for quietMs), "navigation" (a new document is '
-      + 'ready). A timeout is returned as ok:false with timedOut:true and the state at that moment, '
+      + 'the page), "idle" (DOM and network both quiet for quietMs), "navigation" (a NEW document '
+      + 'appeared - an in-page link or a same-document route change does not count, and a wait that '
+      + 'sees no new document reports ok:false rather than success). A timeout is returned as ok:false '
+      + 'with timedOut:true and the state at that moment, '
       + 'not as an exception. Use this after an action that loads something; do not use it as a '
       + 'substitute for checking evidence, which the action tools already report.',
     annotations: READ,
@@ -729,6 +731,14 @@ export const TOOLS = [
           maximum: 30000,
           default: 10000,
           description: 'Ceiling on the wait. A wait with no ceiling is a hang.',
+        },
+        sinceDocumentId: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'For kind "navigation": the documentId a snapshot reported before the action. Without it '
+            + 'the wait starts from now, and a navigation that already finished cannot be told apart '
+            + 'from one that never happened.',
         },
       },
       required: ['kind'],
