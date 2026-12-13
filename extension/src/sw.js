@@ -14,6 +14,7 @@
 import { capture } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
+import * as downloads from './downloads.js';
 import * as files from './files.js';
 import { findElements, pageText as readPageText } from './find.js';
 import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
@@ -756,6 +757,92 @@ async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
     types: seen.types,
     target: seen.target,
   };
+}
+
+/**
+ * Click a download control, and report whether a file actually came down.
+ *
+ * Measured (phase 18 spike): the agent cannot choose where a download goes.
+ * Browser.setDownloadBehavior is not available on a session attached to a tab, and
+ * Page.setDownloadBehavior is refused as a browser-level command. What does arrive is
+ * Page.downloadWillBegin (with suggestedFilename) and Page.downloadProgress (with
+ * receivedBytes, totalBytes and state), so the tool reports Chrome's own statement about
+ * the transfer rather than a guess.
+ *
+ * The file lands in the browser's download folder, which is the person's, not ours. This
+ * tool never claims a path it could not verify - that is the difference between "the
+ * download finished" and "I clicked something".
+ */
+async function pageDownload({ tabId, ref, x, y, timeoutMs = 20000 } = {}) {
+  const started = Date.now();
+  if (!ref && !(Number.isFinite(x) && Number.isFinite(y))) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_download needs a ref or an {x, y} point.');
+  }
+  const timeout = Math.max(1000, Math.min(120000, Number(timeoutMs) || 20000));
+
+  const { id } = await action('page_download', { tabId });
+
+  let point;
+  if (ref) {
+    const resolved = await refs.resolve(id, ref);
+    point = { x: resolved.center.x, y: resolved.center.y };
+  } else {
+    point = { x, y };
+  }
+
+  await showAt(id, { ...point, mode: 'glide', state: 'running', action: 'Download' });
+
+  const watched = downloads.watch(id, timeout);
+  try {
+    await input.click(id, { x: point.x, y: point.y });
+    const done = await watched;
+    const seen = downloads.summary(id);
+    const name = seen?.first?.suggestedFilename ?? null;
+
+    if (done.state === 'canceled') {
+      // Measured: a connection dropped mid-transfer arrives as `canceled`, not as a
+      // `completed` with fewer bytes. Both mean a partial file, so both are failures, and
+      // the numbers are included because "canceled" alone does not say how much arrived.
+      const partial =
+        Number.isFinite(done.totalBytes) && done.totalBytes > 0
+          ? `${done.receivedBytes} of ${done.totalBytes} bytes`
+          : `${done.receivedBytes} bytes`;
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `The download was canceled after ${partial}${name ? ` (${name})` : ''}; that is a partial file.`,
+        { tabId: id, state: done.state, receivedBytes: done.receivedBytes, totalBytes: done.totalBytes },
+      );
+    }
+
+    // A total that disagrees with what arrived is a truncated file, whatever state says.
+    const truncated = Number.isFinite(done.totalBytes) && done.totalBytes > 0 && done.receivedBytes < done.totalBytes;
+    if (truncated) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `The download ended at ${done.receivedBytes} of ${done.totalBytes} bytes${name ? ` (${name})` : ''}; that is a partial file.`,
+        { tabId: id, receivedBytes: done.receivedBytes, totalBytes: done.totalBytes },
+      );
+    }
+
+    await logOk('page_download', { tabId: id }, started, { bytes: done.receivedBytes });
+    return {
+      ok: true,
+      tabId: id,
+      filename: name,
+      url: seen?.first?.url ?? null,
+      bytes: done.receivedBytes,
+      totalBytes: done.totalBytes,
+      state: done.state,
+      ms: Date.now() - started,
+      // The truth about the path: not chosen by this code, not verified by it.
+      location: 'browser-default',
+      note:
+        'Saved by the browser to its own download folder. Chrome exposes no way for an extension to read or choose that path, so this result names the file and its size rather than a path it cannot verify.',
+      others: seen?.others ?? 0,
+    };
+  } finally {
+    downloads.unwatch(id);
+  }
 }
 
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
@@ -2137,6 +2224,7 @@ const ACTION_TOOLS = new Set([
   'page_upload',
   'page_select',
   'page_drop_files',
+  'page_download',
 ]);
 
 /**
@@ -2223,6 +2311,7 @@ globalThis.__agentShell = {
   pageUpload: leasedTool('page_upload', pageUpload),
   pageSelect: leasedTool('page_select', pageSelect),
   pageDropFiles: leasedTool('page_drop_files', pageDropFiles),
+  pageDownload: leasedTool('page_download', pageDownload),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),
@@ -2343,6 +2432,7 @@ globalThis.__agentShell = {
 dialog.listen();
 
 files.listen();
+downloads.listen();
 consoleCapture.listen();
 
 // ── panel presence, shortcuts, context menu, notifications ──────────────────

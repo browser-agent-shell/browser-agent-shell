@@ -175,6 +175,7 @@ function callTool(name, args) {
     page_upload: 'pageUpload',
     page_select: 'pageSelect',
     page_drop_files: 'pageDropFiles',
+    page_download: 'pageDownload',
     group_update: 'groupUpdate',
   };
   const fnName = map[name];

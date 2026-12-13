@@ -95,3 +95,51 @@ Không có tham số, không có mặc định trỏ vào `~/Downloads`. Thư m�
   khi timeout — trong `finally`, cùng nguyên tắc với intercept file chooser ở phase 17.
 - Tải nhiều file từ một cú bấm: phase này chỉ trả file đầu tiên, và nói rõ `others: n` nếu thấy
   thêm file xuất hiện trong thư mục.
+
+## Kết quả thi hành (2026-12-13)
+
+### Spike: nửa đầu của plan sai, và đo được điều đó
+
+```
+Browser.setDownloadBehavior  -> {"code":-32601,"message":"'Browser.setDownloadBehavior' wasn't found"}
+Page.setDownloadBehavior     -> {"code":-32000,"message":"Cannot not access browser-level commands"}
+Page.downloadWillBegin       -> {"suggestedFilename":"report.pdf", ...}
+Page.downloadProgress        -> {"receivedBytes":2009,"totalBytes":2009,"state":"completed"}
+```
+
+Nghĩa là: **agent không chọn được thư mục tải.** Session attach vào tab không có domain
+`Browser`, và `Page.setDownloadBehavior` (deprecated, cấp tab) cũng bị từ chối. Nhánh "daemon
+quyết định downloadPath" trong kế hoạch ban đầu **không làm được** — không phải vì khó, mà vì
+Chrome không cho.
+
+Đã đổi thiết kế theo đúng đo được: `page_download` không nhận tham số đường dẫn, không hứa một
+đường dẫn, và trả `location: 'browser-default'` kèm ghi chú rằng Chrome không cho extension đọc
+hay chọn chỗ lưu. Cái nó làm được là **biết chuyện gì đã xảy ra**: `suggestedFilename`, số byte,
+và `state`.
+
+### Một bug thật trong code của tôi, do gate bắt
+
+Gate treo ở ca "nút không tải gì". Nguyên nhân không phải Chrome mà là:
+
+```js
+const promise = new Promise((resolve, reject) => { entry.reject = reject; });
+setTimeout(() => { reject(...); }, ms);   // ReferenceError: reject is not defined
+```
+
+`reject` là tham số của executor, không nằm trong scope của callback `setTimeout`. Khi hết giờ,
+callback ném `ReferenceError`, promise **không bao giờ** settle, và `page_download` treo tới khi
+tiến trình bị kill. Đã sửa thành `entry.reject?.(...)`, đo lại: từ chối sau 1513 ms với timeout
+1500 ms.
+
+Ghi lại vì đây là dạng lỗi mà "exit code 0" không bắt được: phải có ca biên (nút không tải) mới lộ.
+
+### Một điều nữa đo được: tải bị cắt là `canceled`, không phải `completed` thiếu byte
+
+Spike riêng cho ca này: server khai `content-length: 4009` rồi hủy kết nối sau 100 byte. Chrome
+báo `state: "canceled"`, không phải completed với 100 byte. Nên tool coi cả hai dạng là thất bại
+và **nêu số byte đã nhận** — "canceled" một mình không nói được đã được bao nhiêu.
+
+### Gate
+
+`G-Download` xanh với 5 assert: file xong (tên + byte thật), file bị cắt là thất bại có số liệu,
+nút không tải là thất bại sau timeout, kết quả không bịa đường dẫn, và `path === undefined`.

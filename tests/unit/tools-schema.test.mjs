@@ -91,6 +91,7 @@ test('the tool surface is phase 05 plus the parity plan, and nothing else', () =
       'page_console',
       'page_cursor_position',
       'page_dialog',
+      'page_download',
       'page_drop_files',
       'page_find',
       'page_get_text',
@@ -110,7 +111,7 @@ test('the tool surface is phase 05 plus the parity plan, and nothing else', () =
 
   assert.equal(new Set(TOOL_NAMES).size, TOOL_NAMES.length, 'no duplicate tool names');
   assert.equal(toolList().length, TOOL_NAMES.length);
-  assert.equal(TOOL_NAMES.length, 30, 'phase 05 (13) + 09 (1) + 10 (3) + 12 (6) + 14 (1) + 15 (1) + 16 (1) + 17 (1)');
+  assert.equal(TOOL_NAMES.length, 31, 'phase 05 (13) + 09 (1) + 10 (3) + 12 (6) + 14 (1) + 15 (1) + 16 (1) + 17 (1) + 18 (1)');
 });
 
 test('the README tool tables agree with the tool list', () => {

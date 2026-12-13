@@ -656,6 +656,35 @@ export const TOOLS = [
     },
   },
   {
+    name: 'page_download',
+    group: 'act',
+    title: 'Click a download and report whether it arrived',
+    description:
+      'Click a download control, then wait for Chrome\u2019s own download events and report what they said: '
+      + 'the suggested filename, the bytes received, and whether the transfer completed. Chrome does not '
+      + 'let a tab session choose the download folder, so the file lands in the browser\u2019s own download '
+      + 'folder and the result says so rather than naming a path it cannot verify. A partial file (fewer '
+      + 'bytes than the server announced) is reported as a failure, not a success.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        ref: { type: 'string', minLength: 1, description: 'The download control, from page_snapshot.' },
+        x: { type: 'number', description: 'Viewport x in CSS pixels, when there is no ref.' },
+        y: { type: 'number', description: 'Viewport y in CSS pixels, when there is no ref.' },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 1000,
+          maximum: 120000,
+          default: 20000,
+          description: 'How long to wait for the download to finish, so a slow file is not called a failure.',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'update_plan',
     group: 'read',
     title: 'Show a plan',

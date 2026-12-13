@@ -210,6 +210,7 @@ so, which matters on SPAs where the element you meant has been replaced.
 | `page_select` | Picks an option in a `select` by value, label, list or index; options are listed in the snapshot |
 | `page_upload` | Attaches local files to a file input, without an OS picker. Refuses credential paths |
 | `page_drop_files` | Drops files on an element that accepts a drop but has no file input |
+| `page_download` | Clicks a download and reports the filename, bytes and completion Chrome reports |
 | `page_navigate` | URL or history movement |
 
 `page_scroll` is worth calling out. It measures the scroll position before and
