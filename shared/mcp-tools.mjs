@@ -729,6 +729,60 @@ export const TOOLS = [
     },
   },
   {
+    name: 'page_auth',
+    group: 'act',
+    title: 'Answer an HTTP basic-auth challenge',
+    description:
+      'Navigate to an http(s) url that asks for HTTP basic auth, and answer the challenge. The '
+      + 'challenge prompt is browser UI rather than page content, so no click can reach it: this '
+      + 'arms Fetch with handleAuthRequests, navigates, and supplies the credentials to Chrome. '
+      + 'Credentials are never written to the audit log or the action log. Use it only when the '
+      + 'person has given you the credentials for this session.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        url: { type: 'string', minLength: 1, description: 'Absolute http(s) url to load.' },
+        username: { type: 'string', description: 'Username for the challenge.' },
+        password: { type: 'string', description: 'Password for the challenge.' },
+        timeoutMs: {
+          type: 'integer',
+          minimum: 1000,
+          maximum: 60000,
+          default: 15000,
+          description: 'How long to wait for a challenge before giving up.',
+        },
+      },
+      required: ['url', 'username', 'password'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_permission',
+    group: 'act',
+    title: 'Grant a site permission (not supported)',
+    description:
+      'Reports that granting a site permission (geolocation, camera, notifications and the like) is '
+      + 'not possible from this build, with the reason: Chrome exposes no way for a debugger attached '
+      + 'to a tab to set one, and both commands that do it are browser-level. The person allows it '
+      + 'once in the page and the browser remembers. Exists so an agent gets an honest answer instead '
+      + 'of silence.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        permission: {
+          type: 'string',
+          enum: ['geolocation', 'notifications', 'clipboard-read', 'clipboard-write', 'camera', 'microphone', 'midi', 'background-sync'],
+        },
+      },
+      required: ['permission'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'update_plan',
     group: 'read',
     title: 'Show a plan',

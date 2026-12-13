@@ -207,6 +207,8 @@ so, which matters on SPAs where the element you meant has been replaced.
 | `page_scroll` | Reports whether the page actually moved, and by which mechanism |
 | `page_mouse_down` / `page_mouse_up` / `page_mouse_move` | Low-level pointer control |
 | `page_dialog` | Arm then accept or dismiss a `confirm`, `alert` or `prompt` |
+| `page_auth` | Answers an HTTP basic-auth challenge, which no click can reach |
+| `page_permission` | Says plainly that a site permission cannot be granted from here |
 | `page_batch` | Several actions in one call, with the same checks per action |
 | `page_select` | Picks an option in a `select` by value, label, list or index; options are listed in the snapshot |
 | `page_upload` | Attaches local files to a file input, without an OS picker. Refuses credential paths |

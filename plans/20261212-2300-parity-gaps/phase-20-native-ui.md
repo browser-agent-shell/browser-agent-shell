@@ -96,3 +96,46 @@ Không có `page_print`, không lái `chrome://print`. Cái cần — "xuất tr
 2. `permissions: ['serial']` → `BAD_ARGS` (ngoài danh sách đóng).
 3. Nếu spike thất bại: assert tool trả `UNSUPPORTED` đúng thông điệp — gate kiểm **hành vi đã
    chọn**, không phải hành vi mong muốn.
+
+## Kết quả thi hành (2026-12-13)
+
+### Spike: một cái chạy được, một cái không
+
+```
+Fetch.enable { patterns, handleAuthRequests: true }   -> ok
+Fetch.requestPaused / Fetch.authRequired              -> tới, kèm scheme "basic", realm "spike"
+Fetch.continueWithAuth                                -> trang tải được: h1 = "secret area"
+Browser.grantPermissions                               -> {"code":-32601,"message":"'Browser.grantPermissions' wasn't found"}
+Browser.setPermission                                  -> {"code":-32601,"message":"'Browser.setPermission' wasn't found"}
+```
+
+**Mấu chốt của auth là `handleAuthRequests: true`.** Lần đo đầu tôi bỏ tham số này và thấy
+`pauses: 0` — tưởng Fetch không hoạt động. Thực ra Fetch chỉ báo request đã pause khi được bảo
+báo cả auth. Đây là ví dụ của việc "đoán là không được" suýt biến thành kết luận sai.
+
+### Đã làm
+
+- `page_auth` — công cụ thật. Arm (`Fetch.enable` **await xong**) → navigate → chờ kết quả →
+  `Fetch.disable` trong `finally`.
+- `page_permission` — trả `{ ok:false, code:'UNSUPPORTED' }` kèm lý do đo được và việc người dùng
+  cần làm. Không có tool nào giả vờ.
+- Tên `page_grant_permission` ban đầu bị **luật của repo chặn**: `tests/unit/tools-schema.test.mjs`
+  cấm mọi tool có tên khớp `/grant|pause|resume|confirm|secret/`, vì đó là quyền giám sát của
+  người dùng. Đổi thành `page_permission`. Luật đúng, tên tôi sai.
+
+### Ba bug thật do gate bắt
+
+1. **Fetch.enable không được chờ trước khi navigate.** `withAuthAnswer()` trả promise, tôi không
+   await phần arm, nên navigation thắng cuộc đua và trang tải sau một 401 không ai trả lời. Tách
+   thành `armAuth()` (await enable) → `armed.outcome` → `armed.disarm()`.
+2. **Chrome không phải lúc nào cũng phát `Fetch.authRequiredResponse`.** Bản đầu chờ event đó để
+   kết luận, nên lần nào cũng hết giờ dù trang đã tải đúng. Giờ kết luận dựa trên `Page.loadEventFired`
+   hoặc `Page.frameNavigated` **sau khi** đã trả lời challenge — và kèm `Page.enable` vì lý do đó.
+3. **Sai mật khẩu không báo lỗi ngay, mà challenge lại lần hai.** Handler cũ trả lời mãi → vòng lặp.
+   Giờ: challenge thứ hai cho cùng navigation = credentials bị từ chối, kết luận `rejected`.
+
+### Ghi chú về thông tin đăng nhập
+
+`daemon/audit.mjs` chỉ ghi `argsHash` (không ghi args) nên mật khẩu không vào audit. Gate kiểm log
+của extension: không có `alice`, không có `s3cret`, chỉ có `usernameLength: 5`. Ghi trong mô tả tool
+rằng chỉ dùng khi người dùng đã đưa thông tin cho phiên này.

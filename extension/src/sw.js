@@ -14,6 +14,7 @@
 import { capture } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
+import * as auth from './auth.js';
 import * as downloads from './downloads.js';
 import * as files from './files.js';
 import * as wait from './wait.js';
@@ -970,6 +971,92 @@ async function waitForNetworkQuiet(tabId, timeoutMs, quietMs) {
     chrome.debugger.onEvent.removeListener(listener);
     await dbg.sendCommand(tabId, 'Network.disable').catch(() => {});
   }
+}
+
+/**
+ * Answer an HTTP basic-auth challenge while navigating.
+ *
+ * Measured (phase 20 spike): Fetch.enable with handleAuthRequests: true is the switch that
+ * matters - without it the challenge is never reported and the page just sits behind a 401.
+ * With it, Fetch.authRequired arrives with the scheme and realm, and continueWithAuth
+ * completes the load.
+ *
+ * The credentials are not logged and not echoed: audit keeps only argsHash (it never stores
+ * args), and the log line records the length of the username, not the username.
+ */
+async function pageAuth({ tabId, url, username, password, timeoutMs = 15000 } = {}) {
+  const started = Date.now();
+  if (typeof url !== 'string' || !/^https?:/i.test(url)) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_auth needs an http(s) url.');
+  }
+  if (typeof username !== 'string' || typeof password !== 'string') {
+    throw new ShellError(ERR.BAD_ARGS, 'page_auth needs username and password as strings.');
+  }
+  const { id } = await action('page_auth', { tabId, args: { url } });
+
+  // Arm first, then navigate: Fetch.enable is awaited, so the interceptor is live before
+  // the request that carries the challenge exists.
+  const armed = await auth.armAuth(id, { username, password, timeoutMs }, dbg.sendCommand);
+  try {
+    await pageNavigate({ tabId: id, url }).catch(() => null);
+    const outcome = await armed.outcome;
+    return await finishAuth({ id, url, username, timeoutMs, outcome, started });
+  } finally {
+    await armed.disarm();
+  }
+}
+
+/** Turn whatever the auth run saw into the tool's answer. Never claims more than measured. */
+async function finishAuth({ id, url, username, timeoutMs, outcome, started }) {
+  if (outcome.state === 'CancelAuth') {
+    throw new ShellError(ERR.BAD_ARGS, `The server rejected those credentials (${outcome.run?.challenged?.realm ?? 'no realm'}).`, {
+      tabId: id,
+      realm: outcome.run?.challenged?.realm ?? null,
+    });
+  }
+  if (outcome.timedOut) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `No auth challenge arrived for ${url} within ${timeoutMs} ms. The page may not need credentials, ` +
+        'or it uses a form instead of HTTP auth. ' +
+        `Fetch events seen: ${JSON.stringify([...new Set(outcome.run?.seen ?? [])])}.`,
+      { tabId: id, url, seen: [...new Set(outcome.run?.seen ?? [])] },
+    );
+  }
+  if (!outcome.run?.answered) {
+    throw new ShellError(ERR.BAD_ARGS, 'The load finished without an auth challenge; nothing was authenticated.', { tabId: id, url });
+  }
+
+  const where = await refs.inject(id, () => ({ url: location.href, title: document.title }), []).catch(() => null);
+  await logOk('page_auth', { tabId: id, url }, started, {
+    // Never the username itself: it can be an email, and the log is readable.
+    usernameLength: username.length,
+    realm: outcome.run?.challenged?.realm ?? null,
+  });
+  return {
+    ok: true,
+    tabId: id,
+    url: where?.url ?? url,
+    title: where?.title ?? null,
+    realm: outcome.run?.challenged?.realm ?? null,
+    scheme: outcome.run?.challenged?.scheme ?? null,
+    answered: outcome.run?.answered ?? 0,
+  };
+}
+
+/**
+ * Say, honestly, that a site permission cannot be granted from here.
+ *
+ * Not a stub that silently succeeds: Browser.grantPermissions is browser-level and this
+ * session does not have that domain, so the answer is UNSUPPORTED with the reason and what
+ * to do instead.
+ */
+async function pagePermission({ tabId, permission } = {}) {
+  const started = Date.now();
+  const refusal = auth.permissionRefusal(permission);
+  const { id } = await action('page_permission', { tabId, args: { permission } });
+  await logOk('page_permission', { tabId: id, permission }, started, { unsupported: true });
+  return { ...refusal, tabId: id };
 }
 
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
@@ -2441,6 +2528,8 @@ globalThis.__agentShell = {
   pageDropFiles: leasedTool('page_drop_files', pageDropFiles),
   pageDownload: leasedTool('page_download', pageDownload),
   pageWaitFor: leasedTool('page_wait_for', pageWaitFor),
+  pageAuth: leasedTool('page_auth', pageAuth),
+  pagePermission: leasedTool('page_permission', pagePermission),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),
@@ -2562,6 +2651,7 @@ dialog.listen();
 
 files.listen();
 downloads.listen();
+auth.listen(chrome, dbg.sendCommand);
 consoleCapture.listen();
 
 // ── panel presence, shortcuts, context menu, notifications ──────────────────
