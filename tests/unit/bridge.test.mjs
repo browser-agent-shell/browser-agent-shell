@@ -15,6 +15,7 @@ import * as pairing from '../../daemon/pairing.mjs';
 import * as policy from '../../daemon/policy.mjs';
 import { createMcpServer } from '../../daemon/mcp/server.mjs';
 import { isClosedBy } from '../../shared/envelope.mjs';
+import { TOOL_NAMES } from '../../shared/mcp-tools.mjs';
 
 const SECRET = 'bridge-test-secret';
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cas-bridge-'));
@@ -337,7 +338,7 @@ test('MCP: initialize, tools/list, ping, and -32601 for an unknown method', asyn
 
   await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
   const list = await sink.next();
-  assert.equal(list.result.tools.length, 26);
+  assert.equal(list.result.tools.length, TOOL_NAMES.length);
 
   await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'ping' }));
   assert.deepEqual((await sink.next()).result, {});

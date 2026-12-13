@@ -368,6 +368,46 @@ async function tabsClose({ tabId } = {}) {
   return closed;
 }
 
+/**
+ * Bring a tab to the front, and its window with it.
+ *
+ * G-Focus says no tool may change which tab the person is looking at as a side
+ * effect, and that stays true: every other tool keeps working on a background tab
+ * without the viewport moving. Activation lives here alone, behind a call that
+ * names the tab, because "show me what you are doing" is a request only the person
+ * can make - and when they make it, watching a busy tab in the background is not
+ * what they asked for.
+ *
+ * Through action(), so the same guards apply as everywhere else: Pause refuses it, and
+ * the grant policy decides whether this origin may be driven at all - with the default
+ * session auto-allow that is a grant on first touch, with auto-allow off an ungranted
+ * origin is refused. Focusing never grants or widens anything by itself.
+ * The tab is not attached - focusing is not acting on the page, and attaching would
+ * start dialog and console capture on a tab the agent may never touch.
+ */
+async function tabsFocus({ tabId } = {}) {
+  const started = Date.now();
+  if (!Number.isFinite(tabId)) {
+    throw new ShellError(ERR.BAD_ARGS, 'tabs_focus needs a numeric tabId.');
+  }
+  const { id } = await action('tabs_focus', { tabId, needsAttach: false });
+  const before = await chrome.tabs.get(id).catch(() => null);
+  if (!before) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.', { tabId: id });
+  await chrome.tabs.update(id, { active: true });
+  // Activating a tab in a window that is itself behind another window changes
+  // nothing the person can see, and "watch me do this" would be a lie.
+  await chrome.windows.update(before.windowId, { focused: true }).catch(() => {});
+  const after = await chrome.tabs.get(id);
+  await logOk('tabs_focus', { tabId: id }, started, { active: after.active });
+  return {
+    tabId: id,
+    active: after.active,
+    windowId: before.windowId,
+    url: after.url,
+    title: after.title,
+  };
+}
+
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
   const started = Date.now();
   const { id } = await action('page_snapshot', { tabId, args: { budgetMs, maxDepth, maxNodes }, needsAttach: false });
@@ -1628,6 +1668,7 @@ globalThis.__agentShell = {
   zoomPage: leasedTool('zoom', zoomPage),
   pageNavigate: leasedTool('page_navigate', pageNavigate),
   tabsClose: leasedTool('tabs_close', tabsClose),
+  tabsFocus: leasedTool('tabs_focus', tabsFocus),
   tabsCreate: leasedTool('tabs_create', tabsCreate),
   pageSnapshot: leasedTool('page_snapshot', pageSnapshot),
   pageScreenshot: leasedTool('page_screenshot', pageScreenshot),

@@ -40,9 +40,10 @@ function readmeToolTokens() {
   // The section that lists the tools is "What the agent can do". It used to be
   // numbered 6 and called "Tool surface"; the README was rewritten around behaviour
   // and the numbering moved, so this finds the section by what it is for rather than
-  // by its number.
-  const start = README.indexOf('## 2. What the agent can do');
-  const end = README.indexOf('## 3. The overlay');
+  // by its number. (The anchors were still the numbered ones, so this test failed at
+  // HEAD with "README no longer has the tool tables" - repaired here, 2026-12-13.)
+  const start = README.indexOf('## What the agent can do');
+  const end = README.indexOf('## What keeps you in control');
   if (start < 0 || end < 0) throw new Error('README no longer has the tool tables where this test looks for them');
   const section = README.slice(start, end);
   const tokens = [];
@@ -97,6 +98,7 @@ test('the tool surface is phase 05 plus the parity plan, and nothing else', () =
       'page_mouse_move',
       'page_mouse_up',
       'resize_window',
+      'tabs_focus',
       'update_plan',
       'zoom',
     ],
@@ -105,7 +107,7 @@ test('the tool surface is phase 05 plus the parity plan, and nothing else', () =
 
   assert.equal(new Set(TOOL_NAMES).size, TOOL_NAMES.length, 'no duplicate tool names');
   assert.equal(toolList().length, TOOL_NAMES.length);
-  assert.equal(TOOL_NAMES.length, 26, 'phase 05 (13) + 09 (1) + 10 (3) + 12 (6)');
+  assert.equal(TOOL_NAMES.length, 27, 'phase 05 (13) + 09 (1) + 10 (3) + 12 (6) + 14 (1)');
 });
 
 test('the README tool tables agree with the tool list', () => {

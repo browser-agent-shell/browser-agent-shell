@@ -76,9 +76,11 @@ latency figure.
 
 ## Tool surface
 
-`tools/list` returns **26** tools: the phase-05 thirteen, plus `page_dialog`, `page_find`,
-`page_get_text`, `page_console`, `page_mouse_down`, `page_mouse_up`, `page_mouse_move`,
+`tools/list` returned **26** tools at the time of this run: the phase-05 thirteen, plus `page_dialog`,
+`page_find`, `page_get_text`, `page_console`, `page_mouse_down`, `page_mouse_up`, `page_mouse_move`,
 `page_hold_key`, `page_cursor_position`, `page_batch`, `update_plan`, `resize_window`, `zoom`.
+`tabs_focus` was added after this run (phase 14 of the parity plan), so the surface is now 27; the
+measured line above is left as it was recorded.
 `tests/unit/tools-schema.test.mjs` is the source of truth for the count and asserts that any
 tool beyond phase 05 is accounted for by `plans/20261212-2300-parity-gaps`.
 

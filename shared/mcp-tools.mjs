@@ -1,7 +1,7 @@
 // MCP tool surface - the single source of truth for what an agent can ask for.
 //
 // Design rules that the schemas (not prose) enforce:
-//   * 26 tools, named by intent, never by CDP method (README §6).
+//   * 27 tools, named by intent, never by CDP method (README §6).
 //   * `page_click` takes exactly one of `ref` or `{x, y}`; `oneOf` makes a call
 //     with both fail before it reaches Chrome.
 //   * no tool has a `mode` parameter and no tool may mount, hide or move the
@@ -55,7 +55,7 @@ function exactlyOne(...branches) {
   return { oneOf: branches };
 }
 
-/** The 26 tools. Order is the order tools/list returns them in. */
+/** The 27 tools. Order is the order tools/list returns them in. */
 export const TOOLS = [
   // ── read ──────────────────────────────────────────────────────────────────
   {
@@ -623,6 +623,29 @@ export const TOOLS = [
         active: { type: 'boolean', default: false, description: 'Bring the tab to the front.' },
       },
       required: ['url'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'tabs_focus',
+    group: 'manage',
+    title: 'Focus tab',
+    description:
+      'Bring a tab to the front and raise its window, so the person can watch what the agent does '
+      + 'there. This is the only way a tab becomes the front one: no other tool activates a tab,'
+      + ' so working on a background tab never moves the person\u2019s viewport by accident.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        // TAB_ID's description offers "omit to use the selected tab"; this schema makes
+        // the id required, so the prose is replaced rather than left contradicting it.
+        tabId: {
+          ...TAB_ID,
+          description: 'The tab to bring to the front, from tabs_list. Required: an unnamed tab would be a guess.',
+        },
+      },
+      required: ['tabId'],
       additionalProperties: false,
     },
   },

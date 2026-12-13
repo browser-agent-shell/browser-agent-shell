@@ -170,7 +170,7 @@ Keyboard: `Cmd/Ctrl+E` toggles the panel, `Cmd/Ctrl+Shift+E` stops the agent.
 
 ## What the agent can do
 
-26 tools, in four groups. Everything below is implemented and gated; the tool
+27 tools, in four groups. Everything below is implemented and gated; the tool
 schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
 
 ### Read the page
@@ -216,6 +216,7 @@ was the wheel or a programmatic fallback that did the work.
 | Tool | Notes |
 | --- | --- |
 | `tabs_create` | Opens a tab owned by the agent and grouped by domain |
+| `tabs_focus` | Brings a tab and its window to the front, so the person can watch |
 | `tabs_close` | Only for tabs the agent owns |
 | `group_update` | Rename, recolour or collapse the agent's tab group |
 | `resize_window` / `zoom` | Window size and page zoom, for layout-dependent work |

@@ -18,6 +18,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { createAttachedBridge, readAttachableSession } from '../../daemon/attach.mjs';
+import { TOOL_NAMES } from '../../shared/mcp-tools.mjs';
 
 function tempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cas-attach-'));
@@ -211,7 +212,9 @@ test('attach: a second daemon on a taken port attaches instead of exiting', asyn
 
   assert.equal(second.exitCode, null, `the second daemon exited; stderr: ${err.slice(-300)}`);
   assert.ok(answered, `no tools/list answer; stderr: ${err.slice(-300)}`);
-  assert.equal(answered.result.tools.length, 26, 'the attached server exposes the full tool surface');
+  // Against the registry, not a literal: the point of the assertion is "the whole
+  // surface", and a hardcoded count turns every new tool into an unrelated failure.
+  assert.equal(answered.result.tools.length, TOOL_NAMES.length, 'the attached server exposes the full tool surface');
   assert.match(err, /attached to it/, 'and says it attached rather than pretending to own the bridge');
 
   // The session file still belongs to the first daemon: attaching must not rewrite it.

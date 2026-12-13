@@ -171,6 +171,7 @@ function callTool(name, args) {
     zoom: 'zoomPage',
     tabs_create: 'tabsCreate',
     tabs_close: 'tabsClose',
+    tabs_focus: 'tabsFocus',
     group_update: 'groupUpdate',
   };
   const fnName = map[name];
