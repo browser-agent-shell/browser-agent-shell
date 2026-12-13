@@ -174,7 +174,7 @@ Keyboard: `Cmd/Ctrl+E` toggles the panel, `Cmd/Ctrl+Shift+E` stops the agent.
 
 ## What the agent can do
 
-28 tools, in four groups. Everything below is implemented and gated; the tool
+36 tools, in four groups. Everything below is implemented and gated; the tool
 schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
 
 ### Read the page
@@ -363,7 +363,7 @@ Protocol details: [`daemon/README.md`](daemon/README.md).
 ## Verification
 
 ```sh
-npm test            # 79 unit tests
+npm test            # 85 unit tests
 npm run test:gates  # 134 end-to-end gates, Chrome for Testing
 npm run test:stable # the same gates against your stable Chrome
 ```

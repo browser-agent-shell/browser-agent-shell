@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chrome Agent Shell",
-  "version": "0.0.7",
+  "version": "0.0.8",
   "description": "AI agent control of your own Chrome — visible panel, tab group and agent cursor.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnyIeuS6Uf7YOhDKCNRSrJ6+pBLMDgrUGq4Jriagm5+LqT9lMAtBne6in1N6tIB0PS7cH/oVhBpBme9T7pcJcTSHso/lYGAISIrK4swCHfsdTwxIOxfud7g7hMzJ8P1I68jBAU9WYcI35I9C/aVdnMU0zJRI6c/dWqRnqFi2h0lhsvJpQwVxJDfLl1Qp9XItx4/KvtPQmHk3cLLhhMA0UI6AaBGEiEWUecI9/KbDYsNuF5LCfw6Qbn4HiuYROzOxmppsLy94r6CuLzFWuoH6/aoUE/NZxYzTNMnoxo0BhrSdZgAtWLXpq9SPodvJFjQDVmuI0uxYeNy+Z6fSpSKoGuwIDAQAB",
   "minimum_chrome_version": "136",
