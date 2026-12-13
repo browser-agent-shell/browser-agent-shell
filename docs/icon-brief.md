@@ -71,3 +71,25 @@ silhouette, because the water line and fin turned to noise.
 `potrace` and `rsvg-convert` are required (`brew install potrace librsvg`).
 The traced path is embedded in `icon.svg`; re-running the trace needs the original
 generated PNG, which is not committed because it is not the artefact - the vector is.
+
+## 2026-12-13 — the toolbar shows the full helm
+
+The 16 and 32 px drawing used to be a four-spoke wheel, because eight spokes plus a hub
+collapse at that size. The owner asked for the full ship's wheel in the toolbar anyway, so
+`extension/media/icon-small.svg` is now the same eight-spoke helm as the large drawing, with
+strokes thinned to keep the gaps open: ring 12, spokes 11, hub 9, and the four outer handle
+ticks removed because they are sub-pixel at 16.
+
+Measured after the change, rather than assumed:
+
+- 16 px: 34.7% of the canvas opaque, 44 000 px of stroke colour, 23 colours after
+  quantising. The lighter first attempt was 29.7% and 31 000 px.
+- 32 px: all eight spokes and the hub are distinct. This is the size a 2x display uses in
+  the toolbar, and the size the screenshot that prompted this came from.
+- Both drawings fill the same box as before, 15 of 16 px and 28 of 32 px, so the icon does
+  not appear to change size when Chrome swaps between 32 and 48.
+- Honest limit: at 16 px it reads as a wheel with a busy centre, not as eight separate
+  spokes. That is the cost of the full helm at that size, and it is a deliberate trade.
+
+The gate `G-PanelStyle` still holds: same colour at both sizes (#2E7DB2), 3.60:1 on Chrome's
+dark toolbar and 4.48:1 on a light one, and the glyph fills enough of its box.

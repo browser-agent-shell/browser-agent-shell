@@ -1,22 +1,41 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  The 16 and 32 px drawing: four spokes, no handles, no hub.
+  The 16 and 32 px drawing: the full helm, eight spokes and the hub, drawn to
+  survive the smallest size.
 
-  Measured, not guessed: the eight-spoke helm rendered at 16 px collapses into one
-  solid blue disc, because eight 12 px spokes plus a 24 px hub cannot fit in a
-  16 px square. Four spokes keep four gaps, and the gaps are what makes it read as a
-  wheel rather than a dot.
+  This used to be a four-spoke wheel, on the argument that eight spokes plus a hub
+  collapse into a blob at 16 px. That is still true of the large drawing: rendered
+  straight at 16 px it reads as a filled square - measured, and compared side by side
+  with the four-spoke version at 8x. The owner asked for the full wheel in the
+  toolbar anyway, and the right answer is not to refuse: it is to draw the same
+  eight-spoke helm with strokes that leave the gaps visible.
 
-  Rendered directly at the target size by rsvg, not downscaled from a master: a
-  downscale averages 64 source pixels into one and turns every stroke grey.
+  What differs from icon.svg, and why each difference exists:
+    * ring stroke 14 -> 12, spokes 12 -> 11, hub 11 -> 9. Slightly lighter than the
+      large drawing so the eight gaps stay open, slightly heavier than the first
+      attempt here so the icon still has presence at 16 px. Measured ink coverage at
+      16 px: 34.7% opaque, against 29.7% for the lighter version and 44 000 px of
+      stroke colour against 31 000.
+    * the four outer handle ticks are gone. At 16 px they are sub-pixel and only
+      thicken the rim into a disc; at 48 and above the handles survive, where they
+      are legible.
+    * same 128 grid as icon.svg, wheel radius 43 instead of 37 and spokes out to 11
+      and 117 instead of 14 and 114, so 16/32 replace 48/128 without the icon
+      appearing to change size. Measured: both sets fill 15 of 16 px and 28 of 32 px.
+
+  Honest limit: at 16 px this reads as a wheel with a busy centre rather than eight
+  distinct spokes. At 32 px - what a 2x display actually uses in the toolbar - all
+  eight show. Checked on the contact sheet scripts/make-icons.mjs writes.
 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
   <g fill="none" stroke="#2E7DB2" stroke-linecap="round">
-    <circle cx="64" cy="64" r="42" stroke-width="17"/>
-    <circle cx="64" cy="64" r="13" stroke-width="12"/>
-    <g stroke-width="13">
-      <path d="M64 51 L64 12"/><path d="M64 77 L64 116"/>
-      <path d="M51 64 L12 64"/><path d="M77 64 L116 64"/>
+    <circle cx="64" cy="64" r="43" stroke-width="12"/>
+    <circle cx="64" cy="64" r="13" stroke-width="9"/>
+    <g stroke-width="11">
+      <path d="M64 51 L64 11"/><path d="M64 77 L64 117"/>
+      <path d="M51 64 L11 64"/><path d="M77 64 L117 64"/>
+      <path d="M55 55 L27 27"/><path d="M73 73 L101 101"/>
+      <path d="M73 55 L101 27"/><path d="M55 73 L27 101"/>
     </g>
   </g>
 </svg>
