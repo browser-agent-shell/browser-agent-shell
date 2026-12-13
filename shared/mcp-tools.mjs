@@ -581,16 +581,22 @@ export const TOOLS = [
     group: 'act',
     title: 'Attach local files to a file input',
     description:
-      'Put local files into an <input type="file"> on the page. The page then receives them as if '
-      + 'the person had picked them; it is not a form submit, so the follow-up click or type is '
-      + 'separate. Hidden inputs are supported on purpose - most sites hide the real input behind a '
-      + 'styled button. Files under credential stores (~/.ssh, ~/.chrome-agent-shell and the like) are '
-      + 'refused: an upload makes a local file readable by the page.',
+      'Put local files into the page\u2019s file input, as if the person had picked them in the OS '
+      + 'dialog. Pass `ref` of the control a person would click (preferred: the picker is intercepted '
+      + 'and the files go to the exact node it would have used), or `selector` when there is no '
+      + 'visible control. Not a form submit. Files under credential stores (~/.ssh, '
+      + '~/.chrome-agent-shell and the like) are refused: an upload makes a local file readable by the '
+      + 'page. For a page that only accepts a drop, use page_drop_files.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
       properties: {
         tabId: TAB_ID,
+        ref: {
+          type: 'string',
+          minLength: 1,
+          description: 'Ref of the button that opens the file picker. Preferred over selector.',
+        },
         selector: {
           type: 'string',
           minLength: 1,
@@ -620,6 +626,35 @@ export const TOOLS = [
     },
   },
 
+  {
+    name: 'page_drop_files',
+    group: 'act',
+    title: 'Drop files on an element',
+    description:
+      'Drag local files onto an element that accepts a drop, for uploaders with no file input at '
+      + 'all. The drag is dispatched through Chrome, so the page sees dataTransfer.types containing '
+      + '"Files" on dragenter/dragover and the files themselves on drop - the same shape as a real '
+      + 'drag. Refuses the same credential paths as page_upload.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        ref: { type: 'string', minLength: 1, description: 'Drop target, from page_snapshot.' },
+        x: { type: 'number', description: 'Viewport x in CSS pixels, when there is no ref.' },
+        y: { type: 'number', description: 'Viewport y in CSS pixels, when there is no ref.' },
+        paths: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 10,
+          items: { type: 'string', minLength: 1 },
+          description: 'Absolute paths of the files to drop.',
+        },
+      },
+      required: ['paths'],
+      additionalProperties: false,
+    },
+  },
   {
     name: 'update_plan',
     group: 'read',

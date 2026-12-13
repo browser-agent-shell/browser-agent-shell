@@ -14,6 +14,7 @@
 import { capture } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
+import * as files from './files.js';
 import { findElements, pageText as readPageText } from './find.js';
 import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
@@ -409,76 +410,182 @@ async function tabsFocus({ tabId } = {}) {
 }
 
 /**
- * Paths that must never be handed to a page.
+ * Arm a capture-phase change listener on a file input, before any file is attached.
  *
- * An upload is the one action where a page can read the person's disk, and the agent
- * chooses the path. The pairing secret lives at ~/.chrome-agent-shell/secret, so a tool
- * that takes a path without a floor here would let a page - or a prompt injection
- * aimed at the agent - exfiltrate the key that signs every bridge call.
+ * Read-back alone is not enough evidence, and GitHub proved it: filling its avatar input
+ * opened the crop dialog and left input.files empty, because the uploader reads the File
+ * and clears the input. A strict "files must still be there" check called that a failure
+ * while the upload had in fact worked. The listener runs before the page's own handler,
+ * so it records the file count at the moment of the event.
  */
-const UPLOAD_DENY = [
-  '/.chrome-agent-shell/',
-  '/.ssh/',
-  '/.aws/',
-  '/.gnupg/',
-  '/.kube/',
-  '/.docker/config.json',
-  '/.config/gcloud/',
-  '/library/keychains/',
-  '/.netrc',
-  '/.git-credentials',
-];
+async function armUploadListener(id, objectId) {
+  await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: `function () {
+      this.__casUpload = { armed: true, fired: false, count: 0, reset: false };
+      const self = this;
+      this.addEventListener('change', () => {
+        const count = self.files ? self.files.length : 0;
+        self.__casUpload = { armed: true, fired: true, count, reset: count === 0 };
+      }, { capture: true, once: true });
+    }`,
+  });
+}
 
-function uploadRefusal(path) {
-  const normalized = String(path).replace(/\\/g, '/').toLowerCase();
-  const owner = UPLOAD_DENY.find((needle) => normalized.includes(needle));
-  if (owner) return `a credential store (${owner})`;
-  if (/(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/.test(normalized)) return 'a private key';
-  if (/(^|\/)\.env(\.|$)/.test(normalized)) return 'an environment file';
-  return null;
+/** Poll the input for what the page ended up with. Stops as soon as the listener speaks. */
+async function readUploadEvidence(id, objectId, expected) {
+  let observed = null;
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const state = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+      objectId,
+      returnByValue: true,
+      functionDeclaration: `function () {
+        return {
+          files: this.files ? [...this.files].map((f) => ({ name: f.name, size: f.size, type: f.type })) : [],
+          upload: this.__casUpload ?? null,
+        };
+      }`,
+    });
+    observed = state?.result?.value ?? null;
+    if (observed?.upload?.fired) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  const held = Array.isArray(observed?.files) ? observed.files : [];
+  const change = observed?.upload ?? null;
+  // Two kinds of evidence: the change event fired with the files, or the files are still
+  // sitting in the input. Either means the page got them.
+  const delivered = (change?.fired && change.count >= expected) || held.length >= expected;
+  return { files: held, change, delivered };
+}
+
+/** Confirm the node behind a backendNodeId really is a file input. */
+async function describeFileInput(id, objectId) {
+  const described = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+    objectId,
+    returnByValue: true,
+    functionDeclaration: `function () {
+      return {
+        tag: this.tagName ? this.tagName.toLowerCase() : null,
+        type: this.getAttribute ? this.getAttribute('type') : null,
+        multiple: this.hasAttribute ? this.hasAttribute('multiple') : false,
+        accept: this.getAttribute ? this.getAttribute('accept') : null,
+      };
+    }`,
+  });
+  return described?.result?.value ?? {};
 }
 
 /**
- * Attach local files to an <input type="file">.
+ * Attach local files to a file input, two ways.
  *
- * The picker a person would use is an OS window: chrome.debugger cannot fill it, and
- * a click that opens it would seize the screen with a dialog nobody can dismiss from
- * here. DOM.setFileInputFiles fills the input directly, which is the same thing the
- * picker does once it closes - the page gets File objects and an input/change event.
+ * With a `ref` (the button a person would click) the picker is intercepted: Chrome
+ * reports which node the picker would have used, and the files go there. That is the
+ * path to prefer, because it does not depend on the input having an id, on it existing
+ * before the click, or on it staying the same node afterwards.
  *
- * The input is found by DOM.querySelector, not by ref: a file input is usually hidden
- * behind a styled button, and a hidden node reaches the outline with ref null, so no
- * ref-taking tool can reach it. Verified as a file input before anything is attached,
- * and the page's own view of the files is read back afterwards - the report is what the
- * page received, not what this function intended to send.
+ * Without a `ref`, the input is found by selector, which is what to reach for when the
+ * page has no visible control (a drag-and-drop only uploader does - see page_drop_files).
  */
-async function pageUpload({ tabId, selector = 'input[type="file"]', index = 0, paths } = {}) {
+async function pageUpload({ tabId, ref, selector = 'input[type="file"]', index = 0, paths } = {}) {
   const started = Date.now();
-  if (!Array.isArray(paths) || paths.length === 0) {
-    throw new ShellError(ERR.BAD_ARGS, 'page_upload needs a non-empty paths array.');
-  }
-  if (paths.length > 10) {
-    throw new ShellError(ERR.BAD_ARGS, 'page_upload takes at most 10 files in one call.');
-  }
-  for (const path of paths) {
-    if (typeof path !== 'string' || !/^(\/|[A-Za-z]:[\\/])/.test(path)) {
-      throw new ShellError(ERR.BAD_ARGS, `page_upload needs absolute paths; got ${JSON.stringify(path)}.`);
-    }
-    const refusal = uploadRefusal(path);
-    if (refusal) {
-      throw new ShellError(
-        ERR.BAD_ARGS,
-        `Refusing to upload ${path}: it is inside ${refusal}. An upload makes the file readable by the page.`,
-        { path },
-      );
-    }
-  }
+  files.assertUploadable(paths);
   if (typeof selector !== 'string' || selector.length === 0) {
     throw new ShellError(ERR.BAD_ARGS, 'page_upload needs a non-empty selector.');
   }
 
   const { id } = await action('page_upload', { tabId });
 
+  if (ref) {
+    return uploadThroughChooser({ id, ref, paths, started });
+  }
+  return uploadThroughSelector({ id, selector, index, paths, started });
+}
+
+/** Click the control a person would click, and put the files where the picker would. */
+async function uploadThroughChooser({ id, ref, paths, started }) {
+  const resolved = await refs.resolve(id, ref);
+
+  await showAt(id, {
+    x: resolved.center.x,
+    y: resolved.center.y,
+    mode: 'glide',
+    state: 'running',
+    action: `Choose ${paths.length} file${paths.length === 1 ? '' : 's'}`,
+  });
+
+  const opened = files.armChooser(id, dbg.sendCommand);
+  try {
+    await input.click(id, { x: resolved.center.x, y: resolved.center.y });
+    let event;
+    try {
+      event = await Promise.race([
+        opened,
+        new Promise((_, reject) =>
+          setTimeout(
+            () => reject(new ShellError(ERR.BAD_ARGS, 'That control did not open a file chooser in 5s.', { ref })),
+            5000,
+          ),
+        ),
+      ]);
+    } catch (err) {
+      // A control that opens nothing is a wrong control, not a failed upload: say so and
+      // let the caller pick another, rather than retrying the same one.
+      throw err instanceof ShellError
+        ? err
+        : new ShellError(ERR.BAD_ARGS, `That control did not open a file chooser (${String(err?.message ?? err)}).`, { ref });
+    }
+
+    const node = await dbg.sendCommand(id, 'DOM.resolveNode', { backendNodeId: event.backendNodeId });
+    const objectId = node?.object?.objectId;
+    if (!objectId) {
+      throw new ShellError(ERR.BAD_ARGS, 'The file chooser opened on a node that could not be resolved.', { ref });
+    }
+
+    const meta = await describeFileInput(id, objectId);
+    if (String(meta.type ?? '').toLowerCase() !== 'file') {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `The picker opened on a <${meta.tag ?? 'element'}> with type ${JSON.stringify(meta.type ?? null)}, not a file input.`,
+        { ref },
+      );
+    }
+    if (paths.length > 1 && !meta.multiple) {
+      throw new ShellError(ERR.BAD_ARGS, `That input takes one file; send one path.`, { ref });
+    }
+
+    await armUploadListener(id, objectId);
+    await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, backendNodeId: event.backendNodeId });
+    const evidence = await readUploadEvidence(id, objectId, paths.length);
+
+    if (!evidence.delivered) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `The chooser was intercepted and the files were accepted, but neither a change event nor ` +
+          `the input itself shows them (${evidence.files.length} of ${paths.length}). Mode was ${event.mode ?? 'unknown'}.`,
+        { ref, mode: event.mode ?? null },
+      );
+    }
+
+    await logOk('page_upload', { tabId: id, ref }, started, { files: paths.length, via: 'chooser' });
+    return {
+      ok: true,
+      tabId: id,
+      via: 'chooser',
+      ref,
+      count: paths.length,
+      files: evidence.files.length ? evidence.files : null,
+      consumedByPage: evidence.files.length < paths.length,
+      changeEvent: evidence.change,
+      multiple: Boolean(meta.multiple),
+      accept: meta.accept ?? null,
+    };
+  } finally {
+    await files.disarmChooser(id, dbg.sendCommand).catch(() => {});
+  }
+}
+
+/** Find the input by selector. Kept for pages with no visible control, and for tests. */
+async function uploadThroughSelector({ id, selector, index, paths, started }) {
   /**
    * Resolve the input by objectId, then keep that handle for everything that follows.
    *
@@ -499,95 +606,36 @@ async function pageUpload({ tabId, selector = 'input[type="file"]', index = 0, p
   }
   const objectId = handle?.result?.objectId;
   if (!objectId) {
-    throw new ShellError(ERR.BAD_ARGS, `No element in the top document matches ${selector}.`, { selector });
-  }
-
-  const described = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
-    objectId,
-    returnByValue: true,
-    functionDeclaration: `function () {
-      return {
-        tag: this.tagName ? this.tagName.toLowerCase() : null,
-        type: this.getAttribute ? this.getAttribute('type') : null,
-        multiple: this.hasAttribute ? this.hasAttribute('multiple') : false,
-        accept: this.getAttribute ? this.getAttribute('accept') : null,
-        matches: document.querySelectorAll(${JSON.stringify(selector)}).length,
-      };
-    }`,
-  });
-  const meta = described?.result?.value ?? {};
-  if (String(meta.type ?? '').toLowerCase() !== 'file') {
-    await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
     throw new ShellError(
       ERR.BAD_ARGS,
-      `${selector} is <${meta.tag ?? 'element'}> with type ${JSON.stringify(meta.type ?? null)}, not a file input.`,
-      { selector, type: meta.type ?? null },
-    );
-  }
-  if (paths.length > 1 && !meta.multiple) {
-    await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
-    throw new ShellError(
-      ERR.BAD_ARGS,
-      `${selector} does not accept multiple files; send one path.`,
+      `No element in the top document matches ${selector}. If the page only accepts a drop, use page_drop_files.`,
       { selector },
     );
   }
 
-  /**
-   * Arm a capture-phase change listener before the files land.
-   *
-   * Read-back alone is not enough evidence, and GitHub proved it: filling
-   * #avatar-upload-input opened the crop dialog and left input.files empty, because
-   * the page reads the File and clears the input. A strict "files must still be here"
-   * check called that a failure while the upload had in fact happened.
-   *
-   * The listener records how many files the change event carried, at capture time so
-   * it runs before the page's own handler can reset anything. That is evidence the
-   * input actually changed, which is what "the page received the file" means.
-   */
-  await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
-    objectId,
-    functionDeclaration: `function () {
-      this.__casUpload = { armed: true, fired: false, count: 0 };
-      const self = this;
-      this.addEventListener('change', () => {
-        self.__casUpload = { armed: true, fired: true, count: self.files ? self.files.length : 0 };
-      }, { capture: true, once: true });
-    }`,
-  });
-
   try {
-    await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, objectId });
-
-    // Give the renderer a moment to dispatch change; the loop stops as soon as the
-    // listener speaks, so a page that keeps the files still returns immediately.
-    let observed = null;
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const state = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
-        objectId,
-        returnByValue: true,
-        functionDeclaration: `function () {
-          return {
-            files: this.files ? [...this.files].map((f) => ({ name: f.name, size: f.size, type: f.type })) : [],
-            upload: this.__casUpload ?? null,
-          };
-        }`,
-      });
-      observed = state?.result?.value ?? null;
-      if (observed?.upload?.fired) break;
-      await new Promise((resolve) => setTimeout(resolve, 50));
+    const meta = await describeFileInput(id, objectId);
+    if (String(meta.type ?? '').toLowerCase() !== 'file') {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `${selector} is <${meta.tag ?? 'element'}> with type ${JSON.stringify(meta.type ?? null)}, not a file input.`,
+        { selector, type: meta.type ?? null },
+      );
+    }
+    if (paths.length > 1 && !meta.multiple) {
+      throw new ShellError(ERR.BAD_ARGS, `${selector} does not accept multiple files; send one path.`, { selector });
     }
 
-    const files = Array.isArray(observed?.files) ? observed.files : [];
-    const change = observed?.upload ?? null;
-    const delivered = (change?.fired && change.count >= paths.length) || files.length >= paths.length;
+    const matched = await dbg.sendCommand(id, 'Runtime.evaluate', {
+      expression: `document.querySelectorAll(${JSON.stringify(selector)}).length`,
+      returnByValue: true,
+    }).then((r) => r?.result?.value ?? null).catch(() => null);
 
-    if (!delivered) {
-      /**
-       * Say what was actually targeted. "0 of 1" alone leaves the caller choosing
-       * between a wrong selector and a page quirk, so the matches are listed - one
-       * extra round trip, on the failure path only.
-       */
+    await armUploadListener(id, objectId);
+    await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, objectId });
+    const evidence = await readUploadEvidence(id, objectId, paths.length);
+
+    if (!evidence.delivered) {
       const listing = await dbg.sendCommand(id, 'Runtime.evaluate', {
         expression: `[...document.querySelectorAll(${JSON.stringify(selector)})].slice(0, 5).map((el, i) => ({
           index: i,
@@ -603,10 +651,10 @@ async function pageUpload({ tabId, selector = 'input[type="file"]', index = 0, p
       const inputs = listing?.result?.value ?? [];
       throw new ShellError(
         ERR.BAD_ARGS,
-        `The input did not take the files: no change event, and it holds ${files.length} of ` +
-          `${paths.length}. Matches (${meta.matches ?? '?'}): ${JSON.stringify(inputs)}. ` +
-          'Pick one by index, or target the control that opens the picker.',
-        { selector, index, matched: meta.matches ?? null, inputs },
+        `The input did not take the files: no change event, and it holds ${evidence.files.length} of ` +
+          `${paths.length}. Matches (${matched ?? '?'}): ${JSON.stringify(inputs)}. ` +
+          'Pick one by index, pass the control that opens the picker as `ref`, or use page_drop_files.',
+        { selector, index, matched, inputs },
       );
     }
 
@@ -614,20 +662,100 @@ async function pageUpload({ tabId, selector = 'input[type="file"]', index = 0, p
     return {
       ok: true,
       tabId: id,
+      via: 'selector',
       selector,
-      matched: meta.matches ?? null,
+      matched,
       count: paths.length,
-      files: files.length ? files : null,
-      // True when the page took the files and cleared the input afterwards, which is
-      // what every uploader with a preview does.
-      consumedByPage: files.length < paths.length,
-      changeEvent: change,
+      files: evidence.files.length ? evidence.files : null,
+      consumedByPage: evidence.files.length < paths.length,
+      changeEvent: evidence.change,
       multiple: Boolean(meta.multiple),
       accept: meta.accept ?? null,
     };
   } finally {
     await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
   }
+}
+
+/**
+ * Drop files on an element that accepts a drop but has no file input.
+ *
+ * Measured on Chrome for Testing: Input.dispatchDragEvent with DragData.files produces a
+ * real drag - the page sees dataTransfer.types containing "Files" on dragenter and
+ * dragover, and the files themselves on drop, which is exactly what a person's drag
+ * looks like. So this is trusted input, not a synthesised DataTransfer.
+ *
+ * Evidence that it landed: a capture-phase drop listener on the document, armed before
+ * the dispatch, records the file count the page's own handler is about to see.
+ */
+async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
+  const started = Date.now();
+  files.assertUploadable(paths);
+  if (!ref && !(Number.isFinite(x) && Number.isFinite(y))) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_drop_files needs a ref or an {x, y} point.');
+  }
+
+  const { id } = await action('page_drop_files', { tabId });
+
+  let point;
+  if (ref) {
+    const resolved = await refs.resolve(id, ref);
+    point = { x: Math.round(resolved.center.x), y: Math.round(resolved.center.y) };
+  } else {
+    point = { x: Math.round(x), y: Math.round(y) };
+  }
+
+  await showAt(id, { ...point, mode: 'glide', state: 'running', action: `Drop ${paths.length} file(s)` });
+
+  await dbg.sendCommand(id, 'Runtime.evaluate', {
+    expression: `(() => {
+      if (!window.__casDrop) {
+        window.__casDrop = { seen: null };
+        document.addEventListener('drop', (e) => {
+          const n = e.dataTransfer?.files?.length ?? 0;
+          window.__casDrop.seen = { files: n, types: [...(e.dataTransfer?.types ?? [])], target: e.target?.tagName ?? null };
+        }, { capture: true });
+      }
+      window.__casDrop.seen = null;
+      return true;
+    })()`,
+    returnByValue: true,
+  });
+
+  const data = { items: [], files: paths, dragOperationsMask: 1 };
+  for (const type of ['dragEnter', 'dragOver', 'drop']) {
+    await dbg.sendCommand(id, 'Input.dispatchDragEvent', { type, x: point.x, y: point.y, data });
+  }
+
+  let seen = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    const read = await dbg.sendCommand(id, 'Runtime.evaluate', {
+      expression: 'window.__casDrop ? window.__casDrop.seen : null',
+      returnByValue: true,
+    });
+    seen = read?.result?.value ?? null;
+    if (seen) break;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+
+  if (!seen || seen.files < paths.length) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `The drop did not reach a handler: ${seen ? `${seen.files} of ${paths.length} file(s)` : 'no drop event'} at ` +
+        `(${point.x}, ${point.y}). Nothing on the page at that point accepts a file drop.`,
+      { ref: ref ?? null, point, seen },
+    );
+  }
+
+  await logOk('page_drop_files', { tabId: id }, started, { files: paths.length });
+  return {
+    ok: true,
+    tabId: id,
+    point,
+    count: seen.files,
+    types: seen.types,
+    target: seen.target,
+  };
 }
 
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
@@ -2008,6 +2136,7 @@ const ACTION_TOOLS = new Set([
   'page_mouse_up',
   'page_upload',
   'page_select',
+  'page_drop_files',
 ]);
 
 /**
@@ -2093,6 +2222,7 @@ globalThis.__agentShell = {
   pageFind: leasedTool('page_find', pageFind),
   pageUpload: leasedTool('page_upload', pageUpload),
   pageSelect: leasedTool('page_select', pageSelect),
+  pageDropFiles: leasedTool('page_drop_files', pageDropFiles),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),
@@ -2211,6 +2341,8 @@ globalThis.__agentShell = {
 };
 
 dialog.listen();
+
+files.listen();
 consoleCapture.listen();
 
 // ── panel presence, shortcuts, context menu, notifications ──────────────────

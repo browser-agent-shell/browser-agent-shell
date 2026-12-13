@@ -112,3 +112,52 @@ node --test tests/e2e/spike-dragdata.spec.mjs   # viết trong phase này, giữ
   Vì vậy tắt intercept trong `finally`, và không bao giờ chặn khi không có `page_upload` đang chạy.
 - Drop tổng hợp không tới được vùng drop native (ví dụ thả vào ô của trình duyệt). Ghi rõ trong
   mô tả tool.
+
+## Kết quả thi hành (2026-12-13)
+
+### Spike: cả hai đường đều khả dụng
+
+Đo trên Chrome for Testing, qua `chrome.debugger` attach vào tab (không phải browser target):
+
+```
+SPIKE armed:                          {"ok":true,"tabId":1272623666}
+SPIKE fileChooserOpened:              {"backendNodeId":5,"frameId":"DA2B...","mode":"selectMultiple"}
+SPIKE setFileInputFiles(backendNodeId): {"ok":true}
+SPIKE input files after chooser path:  1
+SPIKE dispatchDragEvent:              {"enter":"ok","over":"ok","drop":"ok"}
+SPIKE dropzone saw:   dragenter:0:[Files] | dragover:0:[Files] | drop:1:[Files]
+```
+
+Ba điều quan trọng rút ra, và chúng đổi thiết kế:
+
+1. **`Page.setInterceptFileChooserDialog` chạy được từ session của tab**, và
+   `Page.fileChooserOpened` trả `backendNodeId` — nên `page_upload` không cần đoán selector
+   nữa. Đường chính giờ là: click đúng nút người dùng chỉ định, bắt sự kiện, gắn file vào
+   node mà picker *sẽ* dùng.
+2. **`Input.dispatchDragEvent` với `DragData.files` là drag thật.** `dataTransfer.types` chứa
+   `Files` ngay từ `dragenter`, còn `files` chỉ xuất hiện ở `drop` — đúng hành vi của một lần
+   kéo thả thật, nên dropzone nào kiểm `types.includes('Files')` ở `dragover` vẫn hoạt động.
+   Vì vậy **không cần** đường dự phòng dựng `DataTransfer` tổng hợp: bỏ nó khỏi phase này,
+   thay vì giữ một nhánh không bao giờ chạy.
+3. **`mode` trong event cho biết `selectMultiple`**, nên tool biết input nhận một hay nhiều file
+   trước khi gắn.
+
+### Đã đổi so với plan
+
+- `page_upload` nhận thêm `ref`; `selector` giữ lại làm đường hai (cho trang test và cho trường
+  hợp không có control hiển thị). Không thêm tool mới cho đường này — cùng một việc, cùng một
+  tên.
+- `page_drop_files` là tool mới (tool thứ 30), nhận `ref` hoặc `{x, y}`.
+- Luật chặn chuyển sang `extension/src/files.js` với `assertUploadable`, và có unit test riêng
+  (`tests/unit/upload-paths.test.mjs`, 6 test) đi qua từng mục của danh sách. Thông điệp giờ đọc
+  được: "it is a credential store (/.ssh/)" thay vì "it is credential-store". Lỗi này do gate bắt,
+  không phải do đọc code.
+
+### Gate
+
+`G-UploadChooser` và `G-DropFiles` xanh; unit 85/85. Sáu gate của phase 16–17 chạy cùng lúc:
+6 pass, 0 fail.
+
+Một chi tiết gate không kiểm trực tiếp được: "interceptor đã tắt sau khi xong" không đọc được từ
+ngoài, nên gate kiểm hệ quả quan sát được — một lần upload sau đó vẫn chạy — thay vì giả vờ đọc
+được cái cờ.
