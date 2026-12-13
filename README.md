@@ -21,11 +21,15 @@ command.
 **macOS**
 
 ```sh
-brew tap vuvv-dev/chrome-agent-shell
-brew trust vuvv-dev/chrome-agent-shell
+brew tap chrome-agent-shell/chrome-agent-shell
+brew trust chrome-agent-shell/chrome-agent-shell
 brew install chrome-agent-shell
 chrome-agent-shell-setup      # registers the native messaging host
 ```
+
+The doubled name is not a typo: `brew tap <org>/<repo>` drops the `homebrew-` prefix, so
+the tap repo `chrome-agent-shell/homebrew-chrome-agent-shell` is tapped as
+`chrome-agent-shell/chrome-agent-shell`.
 
 `brew trust` is not optional: Homebrew refuses to load a formula from a tap outside the
 official set, and without that line the install stops with *Refusing to load formula from
@@ -35,7 +39,7 @@ untrusted tap*.
 
 ```powershell
 winget install OpenJS.NodeJS.LTS     # if Node 22+ is not already installed
-git clone https://github.com/vuvv-dev/chrome-agent-shell
+git clone https://github.com/chrome-agent-shell/chrome-agent-shell
 cd chrome-agent-shell
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1
 ```
@@ -46,13 +50,13 @@ value instead, and the script writes that. `-DryRun` prints every path first.
 **Linux, or anything without a package manager**
 
 ```sh
-git clone https://github.com/vuvv-dev/chrome-agent-shell
+git clone https://github.com/chrome-agent-shell/chrome-agent-shell
 cd chrome-agent-shell
 sh install.sh
 ```
 
 **Then:** install the extension from this repository's
-[releases](https://github.com/vuvv-dev/chrome-agent-shell/releases) (`chrome://extensions`
+[releases](https://github.com/chrome-agent-shell/chrome-agent-shell/releases) (`chrome://extensions`
 then **Load unpacked**), restart Chrome so it re-reads the host registrations, and open
 the side panel with `Cmd/Ctrl+E`. Press **Check again**.
 

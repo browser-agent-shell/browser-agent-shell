@@ -202,19 +202,19 @@ function renderSetup() {
     }[platform];
     els.setupCmd.textContent = {
       macos: [
-        'brew tap vuvv-dev/chrome-agent-shell',
-        'brew trust vuvv-dev/chrome-agent-shell',
+        'brew tap chrome-agent-shell/chrome-agent-shell',
+        'brew trust chrome-agent-shell/chrome-agent-shell',
         'brew install chrome-agent-shell',
         'chrome-agent-shell-setup',
       ].join('\n'),
       // Windows has no Homebrew, and no NativeMessagingHosts folder: the script
       // writes a launcher, writes the manifest, and registers it in the registry.
       windows: [
-        'git clone https://github.com/vuvv-dev/chrome-agent-shell',
+        'git clone https://github.com/chrome-agent-shell/chrome-agent-shell',
         'cd chrome-agent-shell',
         'powershell -ExecutionPolicy Bypass -File scripts\\install-windows.ps1',
       ].join('\n'),
-      linux: 'git clone https://github.com/vuvv-dev/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh',
+      linux: 'git clone https://github.com/chrome-agent-shell/chrome-agent-shell\ncd chrome-agent-shell\nsh install.sh',
     }[platform];
   }
 }

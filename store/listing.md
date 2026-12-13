@@ -49,7 +49,7 @@ You need a small local daemon. A browser extension is not allowed to install sof
 on your machine, and should not be, so one command puts the daemon in place. Until it
 runs, the extension shows "No agent connected" and the panel explains the three steps.
 
-Install command: https://github.com/vuvv-dev/chrome-agent-shell#7-install-and-run
+Install command: https://github.com/chrome-agent-shell/chrome-agent-shell#7-install-and-run
 
 ## Category
 

@@ -3,7 +3,7 @@
 ## Reporting a vulnerability
 
 Report privately, through GitHub's
-[private advisory form](https://github.com/vuvv-dev/chrome-agent-shell/security/advisories/new).
+[private advisory form](https://github.com/chrome-agent-shell/chrome-agent-shell/security/advisories/new).
 Please do not open a public issue for a security problem.
 
 Include what you did, what happened, and what you think an attacker could achieve.

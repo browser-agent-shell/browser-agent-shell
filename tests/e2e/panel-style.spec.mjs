@@ -208,8 +208,8 @@ test('G-PanelStyle: the setup block shows the install path this machine can use'
     // Order matters: tapping, then trusting, then installing. Tapping and installing
     // without trusting fails on Homebrew 7 with "Refusing to load formula".
     const lines = seen.cmd.split('\n').map((line) => line.trim()).filter(Boolean);
-    const tap = lines.findIndex((l) => l.startsWith('brew tap vuvv-dev/chrome-agent-shell'));
-    const trust = lines.findIndex((l) => l.startsWith('brew trust vuvv-dev/chrome-agent-shell'));
+    const tap = lines.findIndex((l) => l.startsWith('brew tap chrome-agent-shell/chrome-agent-shell'));
+    const trust = lines.findIndex((l) => l.startsWith('brew trust chrome-agent-shell/chrome-agent-shell'));
     const install = lines.findIndex((l) => l.startsWith('brew install chrome-agent-shell'));
     const setup = lines.findIndex((l) => l === 'chrome-agent-shell-setup');
 
@@ -224,7 +224,7 @@ test('G-PanelStyle: the setup block shows the install path this machine can use'
   // The guide has to name the trust step too, or someone reading it instead of the
   // panel hits the same wall with no explanation.
   const guide = fs.readFileSync(path.join(EXT_PATH, 'src', 'setup.html'), 'utf8');
-  assert.match(guide, /brew trust vuvv-dev\/chrome-agent-shell/, 'the guide omits brew trust');
+  assert.match(guide, /brew trust chrome-agent-shell\/chrome-agent-shell/, 'the guide omits brew trust');
   assert.match(guide, /chrome-agent-shell-setup/, 'the guide omits the setup command');
   assert.match(guide, /does not create the pairing secret/, 'the guide must not imply the installer makes the secret');
 
