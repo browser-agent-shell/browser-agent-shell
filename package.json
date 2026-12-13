@@ -33,7 +33,12 @@
     "test:stable": "CODEWHALE_CHROME=stable node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "test:gates": "node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "daemon": "node daemon/mcp/server.mjs",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "test:select": "node --test tests/e2e/select.spec.mjs",
+    "test:date-field": "node --test tests/e2e/date-field.spec.mjs",
+    "test:rich-text": "node --test tests/e2e/rich-text.spec.mjs",
+    "test:upload": "node --test tests/e2e/upload.spec.mjs",
+    "test:tabs-focus": "node --test tests/e2e/tabs-focus.spec.mjs"
   },
   "devDependencies": {
     "playwright": "^1.64.0"

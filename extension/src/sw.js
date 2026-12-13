@@ -15,7 +15,7 @@ import { capture } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
 import { findElements, pageText as readPageText } from './find.js';
-import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus } from './walker.js';
+import { hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
 import * as dbg from './debugger.js';
 import * as grant from './grant.js';
@@ -767,6 +767,15 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
     throw new ShellError(ERR.SENSITIVE, verdict.message, { reasons: verdict.reasons, ref });
   }
 
+  // date, time, month, week, datetime-local, color and range ignore typed input: the
+  // platform sanitises the value and page_type used to report ok with the field still
+  // empty. Those types take the value path, which reads back what the field kept.
+  const valuePath = await setValueInput(id, { ref, form: resolved.form ?? {}, text });
+  if (valuePath) {
+    await logOk('page_type', { tabId: id, ref, length: text.length }, started, { valueType: valuePath.type });
+    return { ...valuePath, submitted: false };
+  }
+
   if (submit) {
     const answer = await requestConfirm({
       tabId: id,
@@ -826,6 +835,209 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
   if (submit) await input.key(id, { key: 'Enter' });
   await logOk('page_type', { tabId: id, ref, length: text.length }, started, { submit });
   return { ...result, submitted: Boolean(submit), target: { tag: resolved.tag, name: resolved.name } };
+}
+
+/**
+ * Input types whose value cannot be typed, and the shape each one wants.
+ *
+ * Measured: page_type into input[type=date] returned ok and left value at "". The
+ * platform sanitises those values itself, so a plain insertText is silently dropped.
+ * Each entry is a validator plus a hint, so a bad value is refused with the shape it
+ * should have been, not with "invalid input".
+ */
+const VALUE_INPUT_TYPES = {
+  date: {
+    pattern: /^\d{4}-\d{2}-\d{2}$/,
+    hint: 'yyyy-mm-dd, e.g. 2026-12-25',
+  },
+  time: {
+    pattern: /^\d{2}:\d{2}(:\d{2})?$/,
+    hint: 'HH:mm or HH:mm:ss, e.g. 09:30',
+  },
+  month: {
+    pattern: /^\d{4}-\d{2}$/,
+    hint: 'yyyy-mm, e.g. 2026-12',
+  },
+  week: {
+    pattern: /^\d{4}-W\d{2}$/,
+    hint: 'yyyy-Www, e.g. 2026-W51',
+  },
+  'datetime-local': {
+    pattern: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/,
+    hint: 'yyyy-mm-ddTHH:mm, e.g. 2026-12-25T09:30',
+  },
+  color: {
+    pattern: /^#[0-9a-fA-F]{6}$/,
+    hint: '#rrggbb, e.g. #2e7db2',
+  },
+};
+
+/**
+ * Set a value on an input whose value cannot be typed, then check what it kept.
+ *
+ * The read-back is the whole point: the platform quietly discards a value out of range,
+ * so "I set it" and "it is set" are different claims and only the second one is true.
+ */
+async function setValueInput(id, { ref, form, text }) {
+  const type = String(form?.type ?? '').toLowerCase();
+  const rule = VALUE_INPUT_TYPES[type];
+  const isRange = type === 'range';
+
+  if (!rule && !isRange) return null;
+
+  let wanted = text;
+
+  if (isRange) {
+    if (!Number.isFinite(Number(text))) {
+      throw new ShellError(ERR.BAD_ARGS, `page_type needs a number for a range input; got ${JSON.stringify(text)}.`, { ref });
+    }
+  } else if (!rule.pattern.test(text.trim())) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `input[type=${type}] needs ${rule.hint}; got ${JSON.stringify(text)}. Typing cannot set this field, so the value must be exact.`,
+      { ref, type },
+    );
+  } else {
+    wanted = text.trim();
+  }
+
+  const outcome = await refs.inject(id, setFormValue, [{ ref, documentId: null, value: wanted, clamp: isRange }]);
+  if (!outcome?.ok) {
+    throw new ShellError(ERR.STALE_REF, `Could not set the value (${outcome?.reason ?? 'unknown'}).`, { ref, reason: outcome?.reason });
+  }
+
+  // A date outside min/max is kept by the input but marked invalid - measured: the value
+  // stays and validity.valid goes false. Keeping it and saying ok would be the same
+  // silent success this path exists to remove, so an invalid value is a refusal.
+  if (!isRange && outcome.valid === false) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `input[type=${type}] rejected ${JSON.stringify(wanted)} as invalid` +
+        `${outcome.min ? `; min ${outcome.min}` : ''}${outcome.max ? `, max ${outcome.max}` : ''}` +
+        `${outcome.step ? `, step ${outcome.step}` : ''}.`,
+      { ref, type, min: outcome.min, max: outcome.max, step: outcome.step },
+    );
+  }
+
+  // What the field kept, not what was sent. A range snaps to its step grid, which the
+  // page reported as `wanted`, so that is what the comparison uses.
+  const expected = isRange ? String(outcome.wanted) : String(wanted);
+  if (String(outcome.value) !== expected) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `input[type=${type}] refused ${JSON.stringify(wanted)} and now holds ${JSON.stringify(outcome.value)}` +
+        `${outcome.min ? `; min ${outcome.min}` : ''}${outcome.max ? `, max ${outcome.max}` : ''}` +
+        `${outcome.valid === false ? ' (validity.valid is false)' : ''}.`,
+      { ref, type, min: outcome.min, max: outcome.max, valid: outcome.valid },
+    );
+  }
+
+  return {
+    ok: true,
+    ref,
+    type,
+    value: outcome.value,
+    previous: outcome.before,
+    clamped: Boolean(outcome.clamped),
+    target: { tag: 'input', name: `input[type=${type}]` },
+  };
+}
+
+/**
+ * Choose an option in a <select>.
+ *
+ * The popup a person sees is drawn by the browser, not the DOM, so clicking an option
+ * is impossible: measured, an option ref is null, and focus + ArrowDown + Enter leaves
+ * the value where it was. This sets the selection and fires input + change, then
+ * reports the selection the page ended up with.
+ */
+async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
+  const started = Date.now();
+  if (!ref) throw new ShellError(ERR.BAD_ARGS, 'page_select needs a ref');
+  const given = [value, label, index, values].filter((v) => v !== undefined && v !== null);
+  if (given.length === 0) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_select needs one of value, label, values or index.');
+  }
+  if (given.length > 1) {
+    throw new ShellError(ERR.BAD_ARGS, 'page_select takes exactly one of value, label, values or index.');
+  }
+
+  const { id } = await action('page_select', { tabId, args: { ref } });
+  await holdLease('page_select');
+  const resolved = await refs.resolve(id, ref);
+
+  await showAt(id, {
+    x: resolved.center.x,
+    y: resolved.center.y,
+    mode: 'glide',
+    state: 'running',
+    action: 'Select an option',
+  });
+
+  const by = values !== undefined ? 'values' : label !== undefined ? 'label' : index !== undefined ? 'index' : 'value';
+  let outcome;
+
+  if (by === 'values') {
+    if (!Array.isArray(values) || values.length === 0) {
+      throw new ShellError(ERR.BAD_ARGS, 'page_select needs a non-empty values array.');
+    }
+    // Several values is a sequence of single selections on a multiple select; each is
+    // checked by the page itself, so a value that does not exist is named.
+    let last = null;
+    for (const one of values) {
+      last = await refs.inject(id, selectOption, [{ ref, documentId: null, by: 'value', wanted: one }]);
+      if (!last?.ok) break;
+    }
+    // A multiple select accumulates: each option is added, nothing is cleared, so the
+    // last outcome already reports every selected option. A single-valued select would
+    // take them one at a time and end up holding only the last, which looks like success
+    // and is not what was asked for - so that is refused.
+    outcome = last;
+    if (outcome?.ok && !outcome.multiple && values.length > 1) {
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `page_select: this select takes one value, not ${values.length}; send value instead of values.`,
+        { ref, multiple: false },
+      );
+    }
+  } else {
+    outcome = await refs.inject(id, selectOption, [{ ref, documentId: null, by: by === 'index' ? 'index' : by, wanted: by === 'index' ? index : by === 'label' ? label : value }]);
+  }
+
+  if (!outcome?.ok) {
+    const offered = (outcome?.offered ?? []).map((o) => `${JSON.stringify(o.value)}=${JSON.stringify(o.label)}`).join(', ');
+    const reasons = {
+      'no-such-option': 'no option matches',
+      'no-such-index': 'there is no option at that index',
+      'option-disabled': 'that option is disabled',
+      'ambiguous-label': 'more than one option has that label; use value or index',
+      'not-multiple': 'this select takes one value, not several',
+      'not-a-select': 'that element is not a select',
+      'stale-ref': 'the ref is stale; take a new snapshot',
+      'detached': 'the element left the document',
+    };
+    const asked = by === 'index' ? `index ${index}` : by === 'values' ? values.join(', ') : String(by === 'label' ? label : value);
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `page_select: ${reasons[outcome?.reason] ?? outcome?.reason ?? 'failed'} for ${JSON.stringify(asked)}` +
+        `${offered ? `. Options: ${offered}` : ''}`,
+      { ref, reason: outcome?.reason ?? null, offered: outcome?.offered ?? [], asked },
+    );
+  }
+
+  await logOk('page_select', { tabId: id, ref }, started, { values: outcome.values?.length ?? 1 });
+  return {
+    ok: true,
+    tabId: id,
+    ref,
+    multiple: Boolean(outcome.multiple),
+    values: outcome.values,
+    labels: outcome.labels,
+    indexes: outcome.index,
+    // Kept so a caller with one value does not have to index into arrays.
+    value: outcome.values?.[0] ?? null,
+    label: outcome.labels?.[0] ?? null,
+  };
 }
 
 async function pageKey({ tabId, key, code, modifiers = [] } = {}) {
@@ -1795,6 +2007,7 @@ const ACTION_TOOLS = new Set([
   'page_batch',
   'page_mouse_up',
   'page_upload',
+  'page_select',
 ]);
 
 /**
@@ -1879,6 +2092,7 @@ globalThis.__agentShell = {
   pageDialog: leasedTool('page_dialog', pageDialog),
   pageFind: leasedTool('page_find', pageFind),
   pageUpload: leasedTool('page_upload', pageUpload),
+  pageSelect: leasedTool('page_select', pageSelect),
   pageGetText: leasedTool('page_get_text', pageGetText),
   pageConsole: leasedTool('page_console', pageConsole),
   pageMouseDown: leasedTool('page_mouse_down', pageMouseDown),

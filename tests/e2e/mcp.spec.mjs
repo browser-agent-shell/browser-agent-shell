@@ -181,6 +181,7 @@ test('MCP: tools/list exposes exactly the documented tools', async (t) => {
     'page_scroll',
     'page_snapshot',
     'page_type',
+    'page_select',
     'page_upload',
     'resize_window',
     'tabs_close',

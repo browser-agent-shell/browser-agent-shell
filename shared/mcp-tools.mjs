@@ -542,6 +542,41 @@ export const TOOLS = [
   },
 
   {
+    name: 'page_select',
+    group: 'act',
+    title: 'Choose an option in a select',
+    description:
+      'Pick an option in a <select> by value, label, values (a multiple select) or index. The '
+      + 'options themselves cannot be clicked - the popup is drawn by the browser, not the page - '
+      + 'so this sets the selection and fires input + change, then reports the selection the page '
+      + 'ended up with. The options are listed in page_snapshot under `options`.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        ref: { type: 'string', minLength: 1, description: 'Ref of the select, from page_snapshot.' },
+        value: { type: 'string', description: 'Option value to select.' },
+        label: { type: 'string', description: 'Visible option label to select. Ambiguous labels are refused.' },
+        values: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 50,
+          items: { type: 'string' },
+          description: 'Several option values, for a select with `multiple`.',
+        },
+        index: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 5000,
+          description: 'Zero-based option index, for when two options share a label.',
+        },
+      },
+      required: ['ref'],
+      additionalProperties: false,
+    },
+  },
+  {
     name: 'page_upload',
     group: 'act',
     title: 'Attach local files to a file input',

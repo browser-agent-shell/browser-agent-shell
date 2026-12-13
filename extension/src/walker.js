@@ -127,6 +127,12 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     const explicit = el.getAttribute?.('role');
     if (explicit) return explicit;
     const tag = el.tagName.toLowerCase();
+    // An editable region is a text field even when nobody labelled it. Measured: a
+    // bare <div contenteditable="true"> with no role and no aria-label did not appear
+    // in the outline at all, because it is neither an interactive tag nor an ARIA
+    // role - while page_type could already type into it. Older editors are exactly
+    // this shape, so the agent was blind to them.
+    if (el.isContentEditable) return 'textbox';
     if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic';
     if (tag === 'button') return 'button';
     if (tag === 'input') {
@@ -201,6 +207,28 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
       // side channel (a 6-digit OTP is a 6-character value) and the agent does not
       // need it.
       hasValue: typeof el.value === 'string' && el.value.length > 0,
+    };
+  }
+
+  /**
+   * The options a <select> offers, so an agent can choose one.
+   *
+   * Capped at 50 with a flag: a country picker with 250 options would push real page
+   * content out of the outline budget, and the agent only needs to know that the list
+   * is long and which ones are selected. Labels are page text and travel in the
+   * untrusted envelope like every other name.
+   */
+  function selectOptions(el) {
+    const all = [...el.options];
+    const limit = 50;
+    return {
+      options: all.slice(0, limit).map((o) => ({
+        value: o.value,
+        label: truncate(o.label ?? o.textContent ?? '', 80),
+        selected: o.selected,
+        disabled: o.disabled,
+      })),
+      truncated: all.length > limit,
     };
   }
 
@@ -366,6 +394,17 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
         };
         if (facts) item.form = facts;
         if (child.tagName === 'A') item.href = truncate(child.getAttribute('href'), 200);
+        // A select is only usable if the agent can see what it may choose. The options
+        // themselves never get a ref: their popup is drawn by the browser, not in the
+        // DOM, so page_click cannot reach them (measured: clicking one throws BAD_ARGS,
+        // and ArrowDown+Enter leaves the value unchanged). page_select acts on the
+        // select element itself, and needs this list to know the choices.
+        if (child.tagName === 'SELECT') {
+          const opts = selectOptions(child);
+          item.options = opts.options;
+          if (opts.truncated) item.optionsTruncated = true;
+          item.multiple = Boolean(child.multiple);
+        }
         outline.push(item);
       } else if (
         ['heading', 'text', 'listitem', 'cell', 'blockquote', 'code', 'img'].includes(role) &&
@@ -854,6 +893,149 @@ export function selectAllInFocus() {
   }
 
   return { ok: false, reason: 'not-editable', tag };
+}
+
+/**
+ * Set the value of an input whose value cannot be typed into.
+ *
+ * date, time, month, week, datetime-local, color and range ignore Input.insertText:
+ * measured, page_type into input[type=date] returned ok and left value at "". That is
+ * the worst failure shape - the agent believes the field is filled - so these types
+ * take this path instead, and the caller reads the result back rather than trusting it.
+ *
+ * The native setter is used rather than el.value = ... because React installs its own
+ * value setter on the instance; going through the prototype descriptor updates the
+ * real value and still lets the framework's own change handling see it.
+ *
+ * Self-contained, because executeScript drops module scope.
+ */
+export function setFormValue({ ref, documentId, value, clamp = false }) {
+  const store = globalThis.__agentShellRefs;
+  if (!store?.byRef) return { ok: false, reason: 'no-snapshot' };
+  if (documentId && store.documentId !== documentId) return { ok: false, reason: 'document-changed' };
+  const held = store.byRef.get(ref);
+  const el = held?.deref?.();
+  if (!el) return { ok: false, reason: 'stale-ref' };
+  if (!el.isConnected) return { ok: false, reason: 'detached' };
+
+  const proto = Object.getPrototypeOf(el);
+  const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
+  if (!descriptor?.set) return { ok: false, reason: 'no-value-setter' };
+
+  const before = el.value;
+  let wanted = value;
+  let clamped = false;
+  if (clamp && el.type === 'range') {
+    // A range input does its own clamping, but it does it silently - and it snaps to
+    // the step grid as well, so the value that ends up there is not the value asked
+    // for. Clamp here so the caller can say that it happened.
+    const n = Number(value);
+    if (!Number.isFinite(n)) return { ok: false, reason: 'not-a-number' };
+    const lo = el.min === '' ? -Infinity : Number(el.min);
+    const hi = el.max === '' ? Infinity : Number(el.max);
+    const step = Number(el.step);
+    let next = Math.min(hi, Math.max(lo, n));
+    if (Number.isFinite(step) && step > 0 && Number.isFinite(lo)) {
+      next = lo + Math.round((next - lo) / step) * step;
+      next = Math.min(hi, next);
+    }
+    wanted = String(next);
+    clamped = next !== n;
+  }
+  descriptor.set.call(el, wanted);
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+  return {
+    ok: true,
+    before,
+    wanted,
+    clamped,
+    value: el.value,
+    // A value the input refuses (a date outside min/max) is sanitised to "" by the
+    // platform, so the caller compares this with what it asked for.
+    valid: el.validity ? el.validity.valid : null,
+    min: el.getAttribute ? el.getAttribute('min') : null,
+    max: el.getAttribute ? el.getAttribute('max') : null,
+    step: el.getAttribute ? el.getAttribute('step') : null,
+    type: (el.getAttribute ? el.getAttribute('type') : null) ?? el.type ?? null,
+  };
+}
+
+/**
+ * Choose an option in a native <select>.
+ *
+ * By value, by label, or by index - the three ways a person refers to one. Selecting a
+ * blocked option is refused by name rather than skipped, because "it selected something
+ * else" is indistinguishable from success at the call site.
+ *
+ * Self-contained, because executeScript drops module scope.
+ */
+export function selectOption({ ref, documentId, by, wanted }) {
+  const store = globalThis.__agentShellRefs;
+  if (!store?.byRef) return { ok: false, reason: 'no-snapshot' };
+  if (documentId && store.documentId !== documentId) return { ok: false, reason: 'document-changed' };
+  const held = store.byRef.get(ref);
+  const el = held?.deref?.();
+  if (!el) return { ok: false, reason: 'stale-ref' };
+  if (!el.isConnected) return { ok: false, reason: 'detached' };
+  if (el.tagName?.toLowerCase() !== 'select') return { ok: false, reason: 'not-a-select', tag: el.tagName };
+
+  const options = [...el.options];
+  const offered = options.slice(0, 60).map((o) => ({
+    value: o.value,
+    label: o.label ?? o.textContent ?? '',
+    disabled: o.disabled,
+  }));
+
+  const norm = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+  let targets;
+  if (by === 'index') {
+    const i = Number(wanted);
+    if (!Number.isInteger(i) || i < 0 || i >= options.length) {
+      return { ok: false, reason: 'no-such-index', index: i, count: options.length, offered };
+    }
+    targets = [options[i]];
+  } else if (by === 'label') {
+    const want = norm(wanted);
+    targets = options.filter((o) => norm(o.label ?? o.textContent) === want);
+    if (!targets.length) targets = options.filter((o) => norm(o.label ?? o.textContent).includes(want));
+  } else {
+    targets = options.filter((o) => o.value === String(wanted));
+  }
+
+  if (!targets.length) return { ok: false, reason: 'no-such-option', by, wanted, offered };
+
+  const blocked = targets.find((o) => o.disabled || o.parentElement?.disabled);
+  if (blocked) {
+    return { ok: false, reason: 'option-disabled', by, wanted, offered };
+  }
+  if (targets.length > 1 && by === 'label') {
+    // Two options share a label. Guessing which one is the wrong kind of quiet.
+    return { ok: false, reason: 'ambiguous-label', by, wanted, offered };
+  }
+
+  if (!el.multiple && targets.length > 1) {
+    return { ok: false, reason: 'not-multiple', offered };
+  }
+
+  if (!el.multiple) {
+    for (const o of options) o.selected = false;
+  }
+  for (const target of targets) target.selected = true;
+
+  el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+
+  return {
+    ok: true,
+    multiple: Boolean(el.multiple),
+    values: [...el.selectedOptions].map((o) => o.value),
+    labels: [...el.selectedOptions].map((o) => o.label ?? o.textContent),
+    index: [...el.selectedOptions].map((o) => o.index),
+    offered,
+  };
 }
 
 export function hitTest({ x, y }) {

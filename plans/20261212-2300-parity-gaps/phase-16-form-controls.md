@@ -113,3 +113,37 @@ Ba gate phải chứng minh được là **fail trước khi sửa** (chạy tr�
   `el.value` sau `change` nên chấp nhận; site nào kiểm `isTrusted` sẽ từ chối, và khi đó message
   phải nói rõ "trang từ chối giá trị" thay vì báo thành công. Ghi lại trong code.
 - `input[type=file]` không đi qua phase này (đã có `page_upload`).
+
+## Kết quả thi hành (2026-12-13)
+
+Gate đỏ trước khi sửa, đúng như dự đoán từ probe:
+
+```
+G-Select   not ok — 'the select carries its options'
+G-DateField not ok — page_type trả ok và value rỗng
+G-RichText not ok — 'saw ["labelled"]' (bare contenteditable vắng mặt)
+```
+
+Sau khi sửa: cả ba xanh, unit 79/79, và 7 gate cũ liên quan (focus, sensitive, upload) vẫn xanh.
+
+### Bốn điều đo được trong lúc làm, khác dự đoán ban đầu
+
+1. **`input[type=date]` ngoài min/max không bị xoá — nó bị giữ và đánh dấu invalid.**
+   Phase này giả định platform sanitise về `""`. Đo thật: value `2030-01-01` vẫn nằm đó,
+   `validity.valid === false`. Nên phép so `value !== wanted` không bắt được; phải kiểm
+   `validity.valid` riêng. Gate bắt được điều này ("Missing expected rejection").
+2. **`isContentEditable` đúng là `false` trên chip `contenteditable="false"`**, nhưng chip
+   **không** có row riêng: `#mixed` (editor cha) nói thay cho cả subtree, nên row mang tên
+   "@mention" chính là editor. Assertion đầu tiên của tôi sai, không phải sản phẩm.
+3. **`select` một giá trị nhận `values: [...]` bằng cách chọn lần lượt** — mỗi lần đều thành
+   công, và kết quả chỉ còn giá trị cuối. Trông y như thành công. Giờ bị từ chối tường minh;
+   chỉ `multiple` mới nhận mảng.
+4. **Nhãn trùng nhau là chuyện thật**: `<option value="dup">Same label</option>` hai lần. Chọn
+   theo nhãn khi đó bị từ chối kèm gợi ý dùng `value` hoặc `index`, thay vì lặng lẽ lấy cái đầu.
+
+### Ghi chú về `change` tổng hợp
+
+`el.dispatchEvent(new Event('change'))` là untrusted. Với `<select>`, date và range, trang test
+thật nhận được và đọc đúng giá trị. Site nào kiểm `event.isTrusted` sẽ bỏ qua; khi đó kết quả
+vẫn đúng vì tool đọc lại `el.value` **sau** khi bắn, và `value` là thứ framework đọc. Nếu trang
+vẫn không cập nhật state của nó thì đó là giới hạn đã biết, không phải điều tool này hứa.
