@@ -93,7 +93,7 @@ stopped.
 **Screen:** the panel, then the repo page.
 
 **Say:**
-> Open source, AGPL, macOS and Windows, running in the Chrome you already have open.
+> Open source, AGPL, macOS and Windows, running in the browser you already have open.
 > Link in the comments. If you point it at a site and it does something wrong, tell me:
 > that is the feedback I actually need.
 

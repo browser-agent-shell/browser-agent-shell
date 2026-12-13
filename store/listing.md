@@ -14,14 +14,14 @@ Browser Agent Shell
 
 ## Short description (max 132 characters)
 
-An AI agent that drives your own Chrome, with a visible overlay you can see and stop.
+An AI agent that drives your own browser, with a visible overlay you can see and stop.
 Needs a local daemon.
 
 107 characters, limit is 132.
 
 ## Detailed description
 
-Browser Agent Shell lets an AI agent work inside the Chrome you already use: your
+Browser Agent Shell lets an AI agent work inside the browser you already use: your
 profile, your logins, your tabs. There is no separate browser, no cookie export and no
 second login.
 
@@ -137,7 +137,7 @@ rate-limited to one per 30 seconds.
 - Is data sold or transferred to third parties? **No.**
 - Is data used for purposes unrelated to the extension's purpose? **No.**
 - Is data used to determine creditworthiness? **No.**
-- Single purpose: an AI agent drives the person's own Chrome, visibly.
+- Single purpose: an AI agent drives the person's own browser, visibly.
 
 ## What to expect from review
 

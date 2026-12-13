@@ -2,12 +2,12 @@
 
 ![The agent working in a real tab: a frame and badge on the page, a cursor on the field it is about to type into, and the side panel listing what it has done](docs/images/hero.png)
 
-An AI agent that drives **your own Chrome**: your profile, your logins, your tabs. A blue
+An AI agent that drives **your own browser**: your profile, your logins, your tabs. A blue
 frame and a cursor show every move, and your own mouse always takes control back.
 
 Not a headless browser, not a separate profile. No cookie export, no Playwright session,
-no re-login. The agent works in the window you already have open, and Chrome shows its own
-"started debugging this browser" notice while that is true.
+no re-login. The agent works in the window you already have open, and the browser shows its
+own "started debugging this browser" notice while that is true.
 
 ---
 
@@ -17,6 +17,9 @@ Two halves: the extension, and a daemon on your machine. A browser extension can
 install software by itself and never will be able to, because if it could then every
 malicious extension could too. So the daemon is the one manual step, and it is one
 command.
+
+Requirements: a Chromium-based browser at version 136 or newer (Chrome, Edge, Brave or
+Chromium), and Node 22 or newer. On macOS the formula installs Node for you.
 
 **macOS**
 
@@ -56,12 +59,13 @@ sh install.sh
 ```
 
 **Then:** install the extension from this repository's
-[releases](https://github.com/browser-agent-shell/browser-agent-shell/releases) (`chrome://extensions`
-then **Load unpacked**), restart Chrome so it re-reads the host registrations, and open
-the side panel with `Cmd/Ctrl+E`. Press **Check again**.
+[releases](https://github.com/browser-agent-shell/browser-agent-shell/releases)
+(`chrome://extensions` then **Load unpacked**), restart the browser so it re-reads the host
+registrations, and open the side panel with `Cmd/Ctrl+E`. Press **Check again**.
 
 The daemon does not need a terminal of its own. The native messaging host is the one
-program Chrome will launch, and it starts the daemon on demand when nothing is serving.
+program the browser will launch, and it starts the daemon on demand when nothing is
+serving.
 
 Until the daemon runs, the extension still opens and shows its panel. It simply has no
 agent to drive it, and says so.
@@ -83,7 +87,7 @@ brew uninstall browser-agent-shell
 rm -rf ~/.browser-agent-shell     # the pairing secret and session file
 ```
 
-Then remove the extension from Chrome. From a clone, `sh install.sh --uninstall`
+Then remove the extension from your browser. From a clone, `sh install.sh --uninstall`
 instead of the first two lines.
 
 The first run on a real profile, with your own logins, is checked against
@@ -163,10 +167,10 @@ The panel is where you watch and stop the agent. It is not a chat.
 - **Sites.** Origins the agent may touch, with the scope of each grant and a way to forget
   it.
 
-Flat surfaces and hairline dividers, in Chrome's own neutrals (`#202124`, `#3c4043`,
-`#e8eaed` in dark), so it reads as part of the browser rather than a foreign panel. Every
-icon is inline SVG. No emoji, no gradients, no uppercase headings, and a gate reads every
-shipped file to keep it that way.
+Flat surfaces and hairline dividers, in the neutrals the browser already uses (`#202124`,
+`#3c4043`, `#e8eaed` in dark), so it reads as part of the browser rather than a foreign
+panel. Every icon is inline SVG. No emoji, no gradients, no uppercase headings, and a gate
+reads every shipped file to keep it that way.
 
 Keyboard: `Cmd/Ctrl+E` toggles the panel, `Cmd/Ctrl+Shift+E` stops the agent.
 
@@ -215,7 +219,7 @@ so, which matters on SPAs where the element you meant has been replaced.
 | `page_clipboard` | Reads or writes the page's clipboard; reads come back wrapped as untrusted |
 | `page_upload` | Attaches local files to a file input, without an OS picker. Refuses credential paths |
 | `page_drop_files` | Drops files on an element that accepts a drop but has no file input |
-| `page_download` | Clicks a download and reports the filename, bytes and completion Chrome reports |
+| `page_download` | Clicks a download and reports the filename, bytes and completion the browser reports |
 | `page_navigate` | URL or history movement |
 
 `page_scroll` is worth calling out. It measures the scroll position before and
@@ -261,7 +265,7 @@ the point it stopped at. The agent resumes on its own only after you have been i
 600 ms.
 
 **Grants are per origin.** The agent only touches sites you have granted, for this session
-or always. Chrome host access is declared globally because the debugger needs it; the
+or always. Host access is declared globally because the debugger needs it; the
 extension enforces the narrower rule.
 
 **Fields you must type yourself.** Password, one-time-code and payment fields are refused
@@ -309,10 +313,11 @@ Consequences:
 
 One constraint decides everything else.
 
-Since Chrome 136, `--remote-debugging-port` and `--remote-debugging-pipe` are ignored for
-the default profile. This is deliberate hardening against cookie and session theft, and it
-is why Playwright and Puppeteer cannot attach to the Chrome you use: they have to launch
-their own profile, which means starting without your sessions.
+Since Chromium 136, `--remote-debugging-port` and `--remote-debugging-pipe` are ignored
+for the default profile, in every browser built on it. This is deliberate hardening
+against cookie and session theft, and it is why Playwright and Puppeteer cannot attach to
+the browser you use: they have to launch their own profile, which means starting without
+your sessions.
 
 So the control layer cannot live outside the browser. It lives inside an MV3 extension,
 which gets CDP through `chrome.debugger` without a port and without a relaunch.
@@ -351,7 +356,7 @@ agent  --stdio-->  daemon/mcp/server.mjs   (MCP tools)
   credentials are even checked.
 - The extension long-polls the bridge for jobs, so no inbound port is opened to
   the extension.
-- `daemon/native-host.mjs` is the Chrome native messaging host, used once at
+- `daemon/native-host.mjs` is the native messaging host, used once at
   install time to hand the extension its secret.
 - The daemon has its own kill switch, driven by the panel's Pause button. Pause
   holds even if the extension's service worker is wedged.
@@ -365,7 +370,7 @@ Protocol details: [`daemon/README.md`](daemon/README.md).
 ```sh
 npm test            # 85 unit tests
 npm run test:gates  # 134 end-to-end gates, Chrome for Testing
-npm run test:stable # the same gates against your stable Chrome
+npm run test:stable # the same gates against your stable browser
 ```
 
 The gates run headless by default so a run does not steal focus. The one
@@ -393,10 +398,10 @@ found by running against a real profile.
 
 These are real and unfixed. They are listed here rather than discovered later.
 
-- **The debugger banner.** Chrome shows "an extension started debugging this
+- **The debugger banner.** The browser shows "an extension started debugging this
   browser" while an attachment exists. The extension releases attachments it no
   longer needs on a 30 s reconcile, so the banner clears when the agent is idle,
-  but it is Chrome's notice and cannot be suppressed.
+  but it is the browser's notice and cannot be suppressed.
 - **Service worker wake-up.** After the MV3 worker sleeps, the first call can take
   up to about 30 s to be picked up, because that is the minimum alarm period.
   Options are discussed in `docs/stable-verification.md`.
@@ -417,7 +422,7 @@ These are real and unfixed. They are listed here rather than discovered later.
 - **Windows is untested.** `scripts/install-windows.ps1` and the registry registrations
   have never been executed on Windows. The keys, the manifest shape and the script's
   copy of the keys are covered by unit tests, so a typo would be caught, but nothing
-  here proves that Chrome launches the host on a real Windows machine.
+  here proves that the browser launches the host on a real Windows machine.
 
 ---
 
