@@ -129,6 +129,13 @@ export const TOOLS = [
         tabId: TAB_ID,
         ref: { type: 'string', minLength: 1, description: 'Element ref from page_snapshot.' },
         scale: { type: 'number', minimum: 0.1, maximum: 4, default: 1 },
+        fullPage: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Capture the whole document instead of the viewport. Refused together with ref, and '
+            + 'refused above 20000px tall, naming the height rather than trying.',
+        },
       },
       additionalProperties: false,
     },
@@ -779,6 +786,49 @@ export const TOOLS = [
         },
       },
       required: ['permission'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_pdf',
+    group: 'read',
+    title: 'Print the page to PDF',
+    description:
+      'Render the page as a PDF and return the bytes. This is the honest way to offer \"print\": '
+      + 'Chrome\u2019s print preview is a WebUI, so no click reaches it. The bytes come back in the '
+      + 'result; writing them to a file is the person\u2019s decision, and this tool has no download path '
+      + 'it could trust.',
+    annotations: READ,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        paperFormat: { type: 'string', enum: ['A4', 'Letter', 'Legal'], default: 'A4' },
+        landscape: { type: 'boolean', default: false },
+        printBackground: { type: 'boolean', default: true, description: 'Include background colours.' },
+        scale: { type: 'number', minimum: 0.1, maximum: 2, default: 1 },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'page_clipboard',
+    group: 'act',
+    title: 'Read or write the clipboard',
+    description:
+      'Read or write the clipboard through the page, so what the person pastes elsewhere is what the '
+      + 'page saw. Read text comes back wrapped as untrusted data: a clipboard can carry instructions '
+      + 'as easily as a reset code. Chrome allows clipboard access only for a focused document; if the '
+      + 'tab is in the background, bring it forward with tabs_focus first.',
+    annotations: ACT,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tabId: TAB_ID,
+        action: { type: 'string', enum: ['read', 'write'] },
+        text: { type: 'string', description: 'Text to write, for action "write". At most 100000 characters.' },
+      },
+      required: ['action'],
       additionalProperties: false,
     },
   },

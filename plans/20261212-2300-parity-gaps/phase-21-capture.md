@@ -99,3 +99,40 @@ Nội dung PDF có thể chứa dữ liệu người dùng — audit đã chỉ 
   cho phép.
 - `captureBeyondViewport` trên trang có `position: fixed` cho ảnh sai bố cục; ghi vào mô tả tool
   kèm gợi ý chụp từng phần bằng `ref`.
+
+## Kết quả thi hành (2026-12-13)
+
+`G-FullPage`, `G-Pdf`, `G-Clipboard` xanh. Số đo thật: viewport 717 px → ảnh cả trang 3126 px;
+PDF A4 32895 byte, `printBackground: false` 32868 byte; clipboard ghi/đọc lại 22 ký tự.
+
+### Ba điều chỉnh so với plan
+
+1. **Clipboard đọc cần permission mà agent không xin được.** Đo trực tiếp trong trang, tab đã
+   focus: `navigator.clipboard.readText()` vẫn ném `NotAllowedError`. Đây đúng là permission mà
+   phase 20 đã đo là không cấp được từ session của tab. Nên `page_clipboard read` **giữ lại** nhưng
+   khi bị chặn thì trả lỗi nêu tên `NotAllowedError` và việc cần làm (người dùng cho phép một lần).
+   Gate kiểm cả hai trạng thái: bị từ chối trước, và round-trip đúng sau khi harness cấp permission.
+   Một tool trả `""` sẽ trông y hệt "clipboard rỗng" — đó là kiểu sai tệ nhất.
+2. **`page_pdf` từ chối `paperFormat` lạ ngay trong tool**, không chỉ ở schema. Lý do: một caller
+   gọi thẳng worker (panel, hoặc tool sau này) sẽ lặng lẽ nhận A4 thay vì biết tên mình sai.
+3. **`fullPage` + `ref` bị từ chối**, và gate phải dùng một **control thật** để thử — chỉ phần tử
+   tương tác mới có ref, nên một dòng text không dùng được cho ca này.
+
+### Ba bug thật do gate bắt
+
+1. **`clipboard.js` import `../../shared/envelope.mjs`** — nằm ngoài thư mục extension, nên
+   service worker **chết ngay khi nạp** ("Target page, context or browser has been closed"). Sửa:
+   extension trả text thô, `daemon/mcp/server.mjs` bọc envelope như `page_get_text`. Một chỗ bọc,
+   và không có import nào vượt khỏi gốc extension.
+2. **Tham số `action` che mất hàm `action()`** của module → `TypeError: action is not a function`.
+   Đổi tên tham số thành `mode`.
+3. **`printBackground` chỉ khác 27 byte.** Assertion đầu tiên tôi viết so sánh `landscape.bytes`
+   với `withBg.bytes` — trùng số, fail. So sánh **nội dung** chứ không so độ dài: hai PDF cùng
+   trang có thể cùng số byte mà khác tài liệu.
+
+### Giới hạn đã biết
+
+- Ảnh dài trên trang có `position: fixed` sẽ lặp header/footer. Không tự ẩn element (đoán sai
+  element của người dùng), ghi trong mô tả tool.
+- Giới hạn 20000 px và 100 triệu pixel được kiểm **trước** khi chụp; gate chứng minh trang 26000 px
+  bị từ chối kèm số đo.

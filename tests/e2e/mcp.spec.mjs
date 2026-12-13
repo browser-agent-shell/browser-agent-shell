@@ -163,6 +163,7 @@ test('MCP: tools/list exposes exactly the documented tools', async (t) => {
   assert.deepEqual(names, [
     'group_update',
     'page_batch',
+    'page_clipboard',
     'page_click',
     'page_console',
     'page_cursor_position',
@@ -171,6 +172,7 @@ test('MCP: tools/list exposes exactly the documented tools', async (t) => {
     'page_find',
     'page_frames',
     'page_get_text',
+    'page_pdf',
     'page_permission',
     'page_hold_key',
     'page_key',

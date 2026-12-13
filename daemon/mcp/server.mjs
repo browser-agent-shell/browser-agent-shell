@@ -183,6 +183,10 @@ export function createMcpServer({
       payload = wrapFindResult(outcome.result);
     } else if (name === 'page_get_text') {
       payload = wrapTextResult(outcome.result);
+    } else if (name === 'page_clipboard') {
+      // Clipboard text is page data: the person's clipboard can carry instructions as
+      // easily as a reset code, so it goes inside the envelope like page text.
+      payload = outcome.result?.action === 'read' ? wrapTextResult(outcome.result) : outcome.result;
     } else if (name === 'page_console') {
       payload = wrapConsoleResult(outcome.result);
     }

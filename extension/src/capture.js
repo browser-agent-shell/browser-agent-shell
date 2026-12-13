@@ -88,6 +88,82 @@ export async function capture(tabId, { clip, format = 'png', scale = 1 } = {}) {
   };
 }
 
+/**
+ * Capture the whole document, not the window.
+ *
+ * A page 3000px tall came back as a 720px image, so everything below the fold - where the
+ * footer, the second half of the table, the thing being asked about - was invisible to the
+ * agent. Page.getLayoutMetrics gives the real content size; captureBeyondViewport then
+ * renders it in one shot.
+ *
+ * Two limits are enforced here rather than documented: a 26000px page is not a slow
+ * screenshot, it is a way to exhaust memory, and the answer should name the measurement
+ * instead of the browser dying. Measured in the gate: 26000px is refused with the number.
+ */
+export async function captureFullPage(tabId, { scale = 1, maxHeight = 20000, maxPixels = 100_000_000 } = {}) {
+  const metrics = await sendCommand(tabId, 'Page.getLayoutMetrics');
+  const size = metrics?.cssContentSize ?? metrics?.contentSize ?? null;
+  if (!size?.width || !size?.height) {
+    throw new ShellError(ERR.ATTACH_FAILED, 'the page reported no content size to capture');
+  }
+  const width = Math.ceil(size.width);
+  const height = Math.ceil(size.height);
+
+  if (height > maxHeight) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `The page is ${height}px tall, over the ${maxHeight}px limit for a full-page capture. ` +
+        'Capture the part you need by ref instead.',
+      { height, width, maxHeight },
+    );
+  }
+  const pixels = Math.round(width * scale) * Math.round(height * scale);
+  if (pixels > maxPixels) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `A full-page capture at scale ${scale} would be ${pixels} pixels, over the ${maxPixels} limit. ` +
+        'Lower the scale or capture by ref.',
+      { height, width, scale, pixels, maxPixels },
+    );
+  }
+
+  const shot = await capture(tabId, { clip: { x: 0, y: 0, width, height }, scale });
+  return { ...shot, fullPage: true, contentHeight: height, contentWidth: width };
+}
+
+/** Print the page to PDF. The only honest way to "print", since print preview is a WebUI. */
+const PAPER = { A4: [8.27, 11.69], Letter: [8.5, 11], Legal: [8.5, 14] };
+
+export async function capturePdf(tabId, { paperFormat = 'A4', landscape = false, printBackground = true, scale = 1 } = {}) {
+  // Checked here as well as in the schema: a caller reaching the worker directly (the panel,
+  // a future tool) would otherwise get an A4 silently instead of learning the name is wrong.
+  const paper = PAPER[paperFormat];
+  if (!paper) {
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      `paperFormat must be one of ${Object.keys(PAPER).join(', ')}; got ${JSON.stringify(paperFormat)}.`,
+      { paperFormat },
+    );
+  }
+  const shot = await sendCommand(tabId, 'Page.printToPDF', {
+    paperWidth: paper[0],
+    paperHeight: paper[1],
+    landscape: Boolean(landscape),
+    printBackground: Boolean(printBackground),
+    scale: Math.max(0.1, Math.min(2, Number(scale) || 1)),
+    preferCSSPageSize: false,
+  });
+  const base64 = shot?.data ?? null;
+  if (!base64) throw new ShellError(ERR.ATTACH_FAILED, 'printToPDF returned no data');
+  return {
+    dataBase64: base64,
+    bytes: Math.round((base64.length * 3) / 4),
+    paperFormat,
+    landscape: Boolean(landscape),
+    printBackground: Boolean(printBackground),
+  };
+}
+
 /** Screenshot the element that a ref points at, using its own bounding box. */
 export async function captureElement(tabId, expression, { scale = 1 } = {}) {
   const box = await sendCommand(tabId, 'Runtime.evaluate', {

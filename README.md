@@ -186,7 +186,8 @@ schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
 | `page_get_text` | Page text, taken from the content region rather than the navigation |
 | `page_find` | Locate elements by name, returning refs and boxes |
 | `page_frames` | Frame tree, for content inside iframes |
-| `page_screenshot` | PNG of the viewport or a clipped element |
+| `page_screenshot` | PNG of the viewport, a clipped element, or the whole page with `fullPage` |
+| `page_pdf` | Renders the page to PDF |
 | `page_console` | Console messages the page logged |
 | `page_cursor_position` | Where the overlay cursor is, and what is under it |
 | `page_wait_for` | Waits for a selector, text, network quiet or a navigation, with a ceiling |
@@ -211,6 +212,7 @@ so, which matters on SPAs where the element you meant has been replaced.
 | `page_permission` | Says plainly that a site permission cannot be granted from here |
 | `page_batch` | Several actions in one call, with the same checks per action |
 | `page_select` | Picks an option in a `select` by value, label, list or index; options are listed in the snapshot |
+| `page_clipboard` | Reads or writes the page's clipboard; reads come back wrapped as untrusted |
 | `page_upload` | Attaches local files to a file input, without an OS picker. Refuses credential paths |
 | `page_drop_files` | Drops files on an element that accepts a drop but has no file input |
 | `page_download` | Clicks a download and reports the filename, bytes and completion Chrome reports |

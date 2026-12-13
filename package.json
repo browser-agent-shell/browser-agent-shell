@@ -44,7 +44,10 @@
     "test:download": "node --test tests/e2e/download.spec.mjs",
     "test:wait": "node --test tests/e2e/wait.spec.mjs",
     "test:auth": "node --test tests/e2e/auth.spec.mjs",
-    "test:permissions": "node --test tests/e2e/permissions.spec.mjs"
+    "test:permissions": "node --test tests/e2e/permissions.spec.mjs",
+    "test:full-page": "node --test tests/e2e/full-page.spec.mjs",
+    "test:pdf": "node --test tests/e2e/pdf.spec.mjs",
+    "test:clipboard": "node --test tests/e2e/clipboard.spec.mjs"
   },
   "devDependencies": {
     "playwright": "^1.64.0"

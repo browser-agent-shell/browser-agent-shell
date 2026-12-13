@@ -178,6 +178,8 @@ function callTool(name, args) {
     page_download: 'pageDownload',
     page_wait_for: 'pageWaitFor',
     page_auth: 'pageAuth',
+    page_pdf: 'pagePdf',
+    page_clipboard: 'pageClipboard',
     page_permission: 'pagePermission',
     group_update: 'groupUpdate',
   };

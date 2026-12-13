@@ -11,10 +11,11 @@
 //   sensitive.js sensitive-field predicate  tabs.js    target + ownership
 //   overlay.js   overlay (content script)   panel.*    side panel
 
-import { capture } from './capture.js';
+import { capture, captureFullPage, capturePdf } from './capture.js';
 import * as consoleCapture from './console.js';
 import * as dialog from './dialog.js';
 import * as auth from './auth.js';
+import * as clipboard from './clipboard.js';
 import * as downloads from './downloads.js';
 import * as files from './files.js';
 import * as wait from './wait.js';
@@ -1067,9 +1068,22 @@ async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
   return snap;
 }
 
-async function pageScreenshot({ tabId, ref, scale = 1 } = {}) {
+async function pageScreenshot({ tabId, ref, scale = 1, fullPage = false } = {}) {
   const started = Date.now();
-  const { id } = await action('page_screenshot', { tabId });
+  const { id } = await action('page_screenshot', { tabId, args: { ref, fullPage } });
+
+  if (fullPage && ref) {
+    // A clipped element and "the whole page" are different pictures; asking for both is a
+    // question with no answer, so it is refused rather than silently resolved one way.
+    throw new ShellError(ERR.BAD_ARGS, 'page_screenshot takes either ref or fullPage, not both.');
+  }
+
+  if (fullPage) {
+    const shot = await captureFullPage(id, { scale });
+    await logOk('page_screenshot', { tabId: id, ref: null }, started, { fullPage: true, height: shot.contentHeight });
+    return shot;
+  }
+
   let clip;
   if (ref) {
     const resolved = await refs.resolve(id, ref);
@@ -1078,6 +1092,55 @@ async function pageScreenshot({ tabId, ref, scale = 1 } = {}) {
   const shot = await capture(id, { clip, scale });
   await logOk('page_screenshot', { tabId: id, ref }, started);
   return shot;
+}
+
+/**
+ * Print the page to PDF.
+ *
+ * Chrome's print preview is a WebUI, so no click reaches it (phase 20 records that as a
+ * non-goal). Page.printToPDF is the same rendering without the UI, which is the only honest
+ * way to offer "print this page".
+ *
+ * The bytes are returned, not written anywhere: writing a file is the person's decision, and
+ * this tool has no download path it could trust (measured in phase 18: a tab session cannot
+ * choose one).
+ */
+async function pagePdf({ tabId, paperFormat = 'A4', landscape = false, printBackground = true, scale = 1 } = {}) {
+  const started = Date.now();
+  const { id } = await action('page_pdf', { tabId });
+  const pdf = await capturePdf(id, { paperFormat, landscape, printBackground, scale });
+  // Size only: a PDF of someone's page can contain anything, and the log is readable.
+  await logOk('page_pdf', { tabId: id, paperFormat }, started, { bytes: pdf.bytes });
+  return { ok: true, tabId: id, ...pdf };
+}
+
+/**
+ * Read or write the page's clipboard.
+ *
+ * Through the page, not the panel: what the person pastes elsewhere has to be what the page
+ * saw. Reads come back wrapped as untrusted data - a clipboard can carry instructions as
+ * easily as a reset code, and the agent must treat both as data.
+ */
+async function pageClipboard({ tabId, action: mode, text } = {}) {
+  const started = Date.now();
+  if (mode !== 'read' && mode !== 'write') {
+    throw new ShellError(ERR.BAD_ARGS, 'page_clipboard needs action to be "read" or "write".');
+  }
+  if (mode === 'write' && typeof text !== 'string') {
+    throw new ShellError(ERR.BAD_ARGS, 'page_clipboard with action "write" needs text.');
+  }
+
+  // `mode`, not `action`: the parameter would shadow the module's action() wrapper, and
+  // that is how this failed the first time it ran.
+  const { id } = await action('page_clipboard', { tabId, args: { action: mode } });
+  const result =
+    mode === 'read'
+      ? await clipboard.readClipboard(dbg.sendCommand, id)
+      : await clipboard.writeClipboard(dbg.sendCommand, id, text);
+
+  // Length only. Clipboard contents are the person's, and this log is readable.
+  await logOk('page_clipboard', { tabId: id, action: mode }, started, { chars: result.chars });
+  return { ...result, tabId: id, action: mode };
 }
 
 function isSubmitTarget(resolved) {
@@ -2547,6 +2610,8 @@ globalThis.__agentShell = {
   tabsCreate: leasedTool('tabs_create', tabsCreate),
   pageSnapshot: leasedTool('page_snapshot', pageSnapshot),
   pageScreenshot: leasedTool('page_screenshot', pageScreenshot),
+  pagePdf: leasedTool('page_pdf', pagePdf),
+  pageClipboard: leasedTool('page_clipboard', pageClipboard),
   groupUpdate,
   // control
   pause,
