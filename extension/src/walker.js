@@ -1084,9 +1084,15 @@ export function hitTarget({ ref, documentId }) {
     id: el.id || null,
   } : null);
 
+  // The element's own document, not the frame the script happens to be running in: an element
+  // inside a same-origin iframe has a rect relative to that iframe, and elementFromPoint on the
+  // top document answers with the iframe element itself. Measured: the iframe gate caught the
+  // first version of this refusing an inner button because the parent page's <h1> was "on top".
+  const doc = target.ownerDocument ?? document;
+  const win = doc.defaultView ?? window;
   const rect = target.getBoundingClientRect();
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
+  const vw = win.innerWidth;
+  const vh = win.innerHeight;
 
   // The part of the element a person could actually see.
   const left = Math.max(rect.left, 0);
@@ -1104,15 +1110,15 @@ export function hitTarget({ ref, documentId }) {
   const sample = () => {
     const r = target.getBoundingClientRect();
     const l = Math.max(r.left, 0);
-    const rr = Math.min(r.right, window.innerWidth);
+    const rr = Math.min(r.right, win.innerWidth);
     const t = Math.max(r.top, 0);
-    const b = Math.min(r.bottom, window.innerHeight);
+    const b = Math.min(r.bottom, win.innerHeight);
     if (rr <= l || b <= t) return { found: null, blocked: null, empty: true };
     let blocked = null;
     for (const [fx, fy] of fractions) {
       const x = l + (rr - l) * fx;
       const y = t + (b - t) * fy;
-      const hit = document.elementFromPoint(x, y);
+      const hit = doc.elementFromPoint(x, y);
       if (!hit) continue;
       if (reaches(hit, target)) return { found: { x, y, hit: describe(hit) }, blocked, empty: false };
       if (!blocked) blocked = { x, y, hit: describe(hit) };
@@ -1137,19 +1143,52 @@ export function hitTarget({ ref, documentId }) {
     if (second.found) outcome = { ...second, scrolled: true };
   }
 
+  // Coordinates leave in top-frame space, because that is what Input.dispatchMouseEvent takes.
+  // Inside an iframe the sample is in the iframe's own viewport, so the chain of frame offsets is
+  // added here - the same accumulation resolveRef does, and the same reason: one coordinate
+  // system at the boundary, or the click lands somewhere the report never named.
+  const toTop = (point) => {
+    const offset = offsetToTop(target);
+    if (!offset) return null;
+    return { x: +(point.x + offset.x).toFixed(2), y: +(point.y + offset.y).toFixed(2) };
+  };
+
   if (outcome.found) {
-    return { ok: true, x: outcome.found.x, y: outcome.found.y, reaches: true, hit: outcome.found.hit, scrolled: Boolean(outcome.scrolled) };
+    const top = toTop(outcome.found);
+    if (!top) return { ok: false, reason: 'cross-origin-frame', target: describe(target) };
+    return { ok: true, x: top.x, y: top.y, reaches: true, hit: outcome.found.hit, scrolled: Boolean(outcome.scrolled) };
   }
   if (outcome.empty) return { ok: false, reason: 'not-in-viewport', target: describe(target) };
 
+  const fallback = toTop(outcome.blocked ?? { x: left + (right - left) / 2, y: top + (bottom - top) / 2 });
   return {
     ok: true,
-    x: outcome.blocked?.x ?? left + (right - left) / 2,
-    y: outcome.blocked?.y ?? top + (bottom - top) / 2,
+    x: fallback?.x ?? left,
+    y: fallback?.y ?? top,
     reaches: false,
     hit: outcome.blocked?.hit ?? null,
     target: describe(target),
   };
+
+  function offsetToTop(node) {
+    let x = 0;
+    let y = 0;
+    let w = node.ownerDocument?.defaultView;
+    while (w && w !== window) {
+      let frameEl = null;
+      try {
+        frameEl = w.frameElement;
+      } catch {
+        frameEl = null;
+      }
+      if (!frameEl) return null;
+      const fr = frameEl.getBoundingClientRect();
+      x += fr.x + frameEl.clientLeft;
+      y += fr.y + frameEl.clientTop;
+      w = frameEl.ownerDocument?.defaultView;
+    }
+    return { x, y };
+  }
 
   function reaches(candidate, node) {
     if (candidate === node || node.contains(candidate)) return true;
