@@ -24,8 +24,17 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 <h1>upload page</h1>
 <label for="real">Choose a file</label>
 <input id="real" type="file" multiple>
+<!-- GitHub's uploader: reads the File, then clears the input. A read-back that
+     demands the files still be there calls this a failure while it worked. -->
+<input id="clearing" type="file">
 <div id="report">no files</div>
 <script>
+  const clearing = document.getElementById('clearing');
+  window.__clearingSeen = null;
+  clearing.addEventListener('change', () => {
+    window.__clearingSeen = clearing.files ? clearing.files.length : 0;
+    clearing.value = '';
+  });
   const input = document.getElementById('real');
   input.addEventListener('change', () => {
     const names = [...input.files].map((f) => f.name + ':' + f.size);
@@ -60,9 +69,19 @@ test('G-Upload: page_upload fills a hidden file input, and refuses credential pa
   // The input is display:none, so it is not in the snapshot outline at all.
   const snap = await swCall(env.sw, 'pageSnapshot', { tabId });
   const fileInputs = snap.outline.filter((i) => i.tag === 'input');
-  assert.equal(fileInputs.length, 1, 'the hidden input is listed, so the agent can see it exists');
-  assert.equal(fileInputs[0].hidden, true, 'and it is marked hidden');
-  assert.equal(fileInputs[0].ref, null, 'but it has no ref, so nothing that takes a ref can act on it');
+  assert.equal(fileInputs.length, 2, 'both file inputs are listed, so the agent can see they exist');
+  assert.equal(fileInputs.length, 2, 'both file inputs are listed, so the agent can see they exist');
+
+  // Measured, not assumed: a hidden file input is listed with ref null, so no
+  // ref-taking tool can reach it - that is why this tool takes a selector. A visible
+  // one does get a ref, and clicking it would open the OS picker, which is exactly
+  // what page_upload exists to avoid.
+  const hiddenInput = fileInputs.find((i) => i.form?.id === 'real');
+  const visibleInput = fileInputs.find((i) => i.form?.id === 'clearing');
+  assert.equal(hiddenInput.hidden, true);
+  assert.equal(hiddenInput.ref, null, 'a hidden file input has no ref');
+  assert.equal(visibleInput.hidden, false);
+  assert.ok(visibleInput.ref, 'a visible file input does get a ref');
 
   // The floor: a path inside the pairing secret's directory never reaches the page.
   await assert.rejects(
@@ -99,5 +118,14 @@ test('G-Upload: page_upload fills a hidden file input, and refuses credential pa
   const report = await page.evaluate(() => document.getElementById('report').textContent);
   assert.equal(report, `files avatar.png:${payload.length}`, 'the page fired change with the file attached');
 
-  console.log('G-Upload:', JSON.stringify({ files: result.files, report }));
+  // The page that clears its input after reading it - GitHub's behaviour, measured -
+  // must still be reported as delivered, and must say so.
+  const cleared = await swCall(env.sw, 'pageUpload', { tabId, selector: '#clearing', paths: [file] });
+  assert.equal(cleared.ok, true, 'a page that clears its input on change is still a delivered upload');
+  assert.equal(cleared.consumedByPage, true, 'and the result says the page consumed the files');
+  assert.equal(cleared.changeEvent?.fired, true, 'the change event is the evidence, not the leftover files');
+  const seen = await page.evaluate(() => window.__clearingSeen);
+  assert.equal(seen, 1, "the page's own change handler saw one file");
+
+  console.log('G-Upload:', JSON.stringify({ files: result.files, report, consumedByPage: cleared.consumedByPage }));
 });

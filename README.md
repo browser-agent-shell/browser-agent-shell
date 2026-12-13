@@ -207,7 +207,7 @@ so, which matters on SPAs where the element you meant has been replaced.
 | `page_mouse_down` / `page_mouse_up` / `page_mouse_move` | Low-level pointer control |
 | `page_dialog` | Arm then accept or dismiss a `confirm`, `alert` or `prompt` |
 | `page_batch` | Several actions in one call, with the same checks per action |
-| `page_upload` | Attaches local files to a file input, without an OS picker |
+| `page_upload` | Attaches local files to a file input, without an OS picker. Refuses credential paths |
 | `page_navigate` | URL or history movement |
 
 `page_scroll` is worth calling out. It measures the scroll position before and

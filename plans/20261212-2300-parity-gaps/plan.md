@@ -1,12 +1,12 @@
 ---
 plan: parity-gaps
 slug: 20261212-2300-parity-gaps
-status: implemented
+status: implemented (09-15) + planned (16-21)
 created: 2026-12-12
 project: chrome-agent-shell
 root: ~/Self-Works/chrome-agent-shell
 mode: auto
-phases: 7
+phases: 13
 authority: plan.md là mục lục; phase files là thẩm quyền thi hành
 source: docs/parity-with-claude-in-chrome.md
 ---
@@ -45,8 +45,14 @@ Trạng thái xuất phát (đo được, không phải ước lượng):
 | [13](phase-13-browser-ux.md) | `commands`, context menu, notifications, `update_plan`, `resize_window`, `zoom` | P2 | 12 | Có |
 | [14](phase-14-tabs-focus.md) | `tabs_focus`: đưa tab ra trước khi người dùng yêu cầu xem | P1 | 13 | Không |
 | [15](phase-15-page-upload.md) | `page_upload`: đưa file trên máy vào `input[type=file]` | P1 | 14 | Không |
+| [16](phase-16-form-controls.md) | `select`, date/time/color/range, contenteditable không ARIA | **P0** | 15 | Không |
+| [17](phase-17-files.md) | Chặn hộp chọn file; `page_drop_files` cho dropzone | **P0** | 15, 16 | Không |
+| [18](phase-18-downloads.md) | `page_download`: bấm, chờ, báo đúng file trên đĩa | P1 | 16 | Không |
+| [19](phase-19-wait.md) | `page_wait_for`: điều kiện thật thay cho `sleep` | P1 | 16 | Không |
+| [20](phase-20-native-ui.md) | HTTP auth + permission prompt (UI của Chrome) | P2 | 19 | Một phần |
+| [21](phase-21-capture.md) | Screenshot cả trang, `page_pdf`, `page_clipboard` | P2 | 17 | Có |
 
-Đường găng: `09 → 10 → 11 → 12 → 13`.
+Đường găng: `09 → 10 → 11 → 12 → 13 → 14 → 15 → 16 → 17`.
 
 Phase 09 là phase duy nhất mà thiếu nó thì sản phẩm **hỏng trên trang bình thường**: một
 `confirm()` là mọi dispatch sau đó treo.
@@ -75,8 +81,10 @@ Liệt kê để plan không bị hiểu là "còn thiếu hết":
 - `gif_creator`, `offscreen`, `downloads`, `unlimitedStorage`, `idle`, `favicon` → không có nhu cầu
   tương ứng; thêm quyền chỉ làm review khó hơn.
 - Content script trên `meet.google.com` → tích hợp riêng của sản phẩm họ.
-- `upload_image` → gửi file từ máy user lên trang; cần thiết kế bảo mật riêng, không nằm trong
-  plan này. Nếu làm sau thì phải có confirm từng lần.
+- `upload_image` → **đã làm ở phase 15** (`page_upload`), sau khi đụng đúng ca dùng thật. Thiết kế
+  bảo mật: chỉ đường dẫn tuyệt đối, danh sách chặn credential store/private key/.env, và đọc lại
+  bằng chứng từ trang. Không có confirm từng lần vì không còn cần: đường dẫn là do agent nêu tên,
+  và cái chặn là danh sách, không phải một câu hỏi người dùng có thể bấm nhầm.
 - Animate con trỏ để **né phát hiện bot** → README §7.3 đã chốt ngược lại.
 
 ## 5. Định nghĩa "xong" cho toàn plan
@@ -127,3 +135,61 @@ trong các phase file là ước lượng viết trước khi làm; số thật 
   và §P2 (bringToFront).
 - Notification cần icon: đã thêm `extension/media/icon128.png` sinh bằng script, nhưng chưa có
   test nào kiểm ảnh hiển thị thật (chỉ kiểm đường gọi).
+
+---
+
+## 7. Đợt 2026-12-13 (phase 16–21)
+
+Sáu gap còn lại được tìm bằng cách **đo**, không bằng cách đọc tài liệu đối chiếu: chạy probe
+trên trang thật và đọc code. Mỗi cái có lệnh/fixture tái hiện trong phase file tương ứng.
+
+| Đo được | Hệ quả | Phase |
+| --- | --- | --- |
+| `<select>`: option `ref: null`, click `BAD_ARGS`, `ArrowDown`+`Enter` không đổi value | không chọn được option nào, trên mọi form | 16 |
+| `input[type=date]`: `page_type` trả `ok`, value rỗng | điền form mà agent tưởng đã điền | 16 |
+| `div contenteditable` không role: không có trong outline | editor cũ bị mù hoàn toàn | 16 |
+| Trang chỉ có dropzone: `page_upload` → `No element matches`; không có `drop` nào | không upload được ở uploader hiện đại | 17 |
+| `grep setDownloadBehavior` → rỗng | bấm Download xong không biết file ở đâu, đúng hay lỗi | 18 |
+| Không có tool chờ; cả phiên phải `sleep` cứng | chậm khi nhanh, vẫn sai khi chậm | 19 |
+| `page_dialog` chỉ phủ dialog JS | basic auth và permission prompt làm trang đứng | 20 |
+| `capture.js` không có `captureBeyondViewport`; không có PDF, clipboard | không đánh giá được layout dài, không "in" được | 21 |
+
+### Trước khi bắt đầu phase 16
+
+`page_upload` (phase 15) đang **chưa commit** tại thời điểm viết plan này: `sw.js` (bản `objectId`
++ đọc bằng `change` event), `mcp-tools.mjs`, `README.md`, `phase-15-*.md`, `tests/e2e/upload.spec.mjs`,
+`tests/e2e/mcp.spec.mjs`. Unit 79/79 và G-Upload xanh. Việc đầu tiên của đợt này là commit nó, để
+phase 16 bắt đầu từ một cây sạch.
+
+### Số tool sau mỗi phase
+
+28 (hiện tại) → 29 (16) → 30 (17) → 31 (18) → 32 (19) → 34 (20) → 36 (21).
+`tests/unit/tools-schema.test.mjs` phải được cập nhật **trong cùng commit** với mỗi phase, và
+`tests/e2e/mcp.spec.mjs` (danh sách tool) cũng vậy — đây là hai chỗ sẽ đỏ nếu quên.
+
+### Định nghĩa "xong" cho đợt này
+
+1. Mỗi phase có gate chạy được, và **chứng minh gate đỏ trước khi sửa** (chạy trên commit trước,
+   dán output vào phase file). Một gate chưa từng đỏ là một gate chưa chứng minh gì.
+2. Mỗi spike trong phase 17, 18, 20 có kết quả đo được ghi lại trong phase file, kể cả khi kết quả
+   là "không khả dụng" — và khi đó tool trả `UNSUPPORTED` thay vì giả vờ thành công.
+3. Không thêm permission Chrome nào. Mọi thứ đi qua `debugger` đã có.
+
+### Thứ tự và cắt scope
+
+Sáu phase này **không chạy song song được**: cả sáu đều sửa `shared/mcp-tools.mjs` và
+`extension/src/sw.js`, và cả hai file đều là registry/dispatch dùng chung. Chạy song song sẽ
+tạo conflict ở đúng chỗ khó merge nhất (một danh sách tool và một bảng dispatch). Vì vậy
+`depends_on` ở đây là thứ tự thi hành thật, không chỉ là gợi ý.
+
+Cắt được, theo thứ tự nên cắt nếu thiếu thời gian:
+
+| Cắt | Mất gì | Vì sao chấp nhận được |
+| --- | --- | --- |
+| 21 trước | ảnh cả trang, PDF, clipboard | đều là tiện ích; `page_screenshot` hiện tại vẫn dùng được |
+| 20 trước | basic auth, permission | chỉ chặn một nhóm site; người dùng vẫn tự đăng nhập được |
+| 19 trước | `page_wait_for` | phiền nhưng không sai: vẫn `sleep` được |
+| 18 trước | download | agent vẫn bấm được nút, chỉ không xác minh được file |
+
+**16 và 17 không cắt.** Select và date là form cơ bản; dropzone là uploader phổ biến. Thiếu chúng
+thì "điền form hộ tôi" sai một cách âm thầm — kiểu tệ nhất.

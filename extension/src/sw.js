@@ -452,7 +452,7 @@ function uploadRefusal(path) {
  * and the page's own view of the files is read back afterwards - the report is what the
  * page received, not what this function intended to send.
  */
-async function pageUpload({ tabId, selector = 'input[type="file"]', paths } = {}) {
+async function pageUpload({ tabId, selector = 'input[type="file"]', index = 0, paths } = {}) {
   const started = Date.now();
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new ShellError(ERR.BAD_ARGS, 'page_upload needs a non-empty paths array.');
@@ -479,28 +479,53 @@ async function pageUpload({ tabId, selector = 'input[type="file"]', paths } = {}
 
   const { id } = await action('page_upload', { tabId });
 
-  await dbg.sendCommand(id, 'DOM.enable').catch(() => {});
-  const { root } = await dbg.sendCommand(id, 'DOM.getDocument', { depth: 1, pierce: false });
-  const { nodeId } = await dbg.sendCommand(id, 'DOM.querySelector', { nodeId: root.nodeId, selector });
-  if (!nodeId) {
+  /**
+   * Resolve the input by objectId, then keep that handle for everything that follows.
+   *
+   * nodeId looked simpler and failed on the first real site (GitHub's settings page):
+   * Chrome accepted the files, the DOM node was replaced under it, and the input read
+   * back empty. An objectId is a reference the page cannot invalidate by re-rendering.
+   */
+  const handle = await dbg.sendCommand(id, 'Runtime.evaluate', {
+    expression: `(() => {
+      const all = [...document.querySelectorAll(${JSON.stringify(selector)})];
+      return all[${Number(index) || 0}] ?? null;
+    })()`,
+    returnByValue: false,
+    objectGroup: 'page_upload',
+  });
+  if (handle.exceptionDetails) {
+    throw new ShellError(ERR.BAD_ARGS, `Selector ${JSON.stringify(selector)} is not valid CSS.`, { selector });
+  }
+  const objectId = handle?.result?.objectId;
+  if (!objectId) {
     throw new ShellError(ERR.BAD_ARGS, `No element in the top document matches ${selector}.`, { selector });
   }
 
-  const flat = (await dbg.sendCommand(id, 'DOM.getAttributes', { nodeId })).attributes ?? [];
-  const attrs = {};
-  for (let i = 0; i < flat.length; i += 2) attrs[String(flat[i]).toLowerCase()] = flat[i + 1];
-  if (String(attrs.type ?? '').toLowerCase() !== 'file') {
-    // getAttributes carries attributes only, so the tag name comes from describeNode;
-    // guessing it would put a made-up element name in a refusal message.
-    const described = await dbg.sendCommand(id, 'DOM.describeNode', { nodeId }).catch(() => null);
-    const tag = (described?.node?.nodeName ?? 'element').toLowerCase();
+  const described = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+    objectId,
+    returnByValue: true,
+    functionDeclaration: `function () {
+      return {
+        tag: this.tagName ? this.tagName.toLowerCase() : null,
+        type: this.getAttribute ? this.getAttribute('type') : null,
+        multiple: this.hasAttribute ? this.hasAttribute('multiple') : false,
+        accept: this.getAttribute ? this.getAttribute('accept') : null,
+        matches: document.querySelectorAll(${JSON.stringify(selector)}).length,
+      };
+    }`,
+  });
+  const meta = described?.result?.value ?? {};
+  if (String(meta.type ?? '').toLowerCase() !== 'file') {
+    await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
     throw new ShellError(
       ERR.BAD_ARGS,
-      `${selector} is <${tag}> with type ${JSON.stringify(attrs.type ?? null)}, not a file input.`,
-      { selector, type: attrs.type ?? null },
+      `${selector} is <${meta.tag ?? 'element'}> with type ${JSON.stringify(meta.type ?? null)}, not a file input.`,
+      { selector, type: meta.type ?? null },
     );
   }
-  if (paths.length > 1 && attrs.multiple === undefined) {
+  if (paths.length > 1 && !meta.multiple) {
+    await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
     throw new ShellError(
       ERR.BAD_ARGS,
       `${selector} does not accept multiple files; send one path.`,
@@ -508,37 +533,101 @@ async function pageUpload({ tabId, selector = 'input[type="file"]', paths } = {}
     );
   }
 
-  await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, nodeId });
-
-  // What the page actually holds now. A silent CDP success that attached nothing is
-  // exactly the failure this read-back exists to catch.
-  const probe = await dbg.sendCommand(id, 'Runtime.evaluate', {
-    expression: `(() => {
-      const el = document.querySelector(${JSON.stringify(selector)});
-      if (!el || !el.files) return null;
-      return [...el.files].map((f) => ({ name: f.name, size: f.size, type: f.type }));
-    })()`,
-    returnByValue: true,
+  /**
+   * Arm a capture-phase change listener before the files land.
+   *
+   * Read-back alone is not enough evidence, and GitHub proved it: filling
+   * #avatar-upload-input opened the crop dialog and left input.files empty, because
+   * the page reads the File and clears the input. A strict "files must still be here"
+   * check called that a failure while the upload had in fact happened.
+   *
+   * The listener records how many files the change event carried, at capture time so
+   * it runs before the page's own handler can reset anything. That is evidence the
+   * input actually changed, which is what "the page received the file" means.
+   */
+  await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+    objectId,
+    functionDeclaration: `function () {
+      this.__casUpload = { armed: true, fired: false, count: 0 };
+      const self = this;
+      this.addEventListener('change', () => {
+        self.__casUpload = { armed: true, fired: true, count: self.files ? self.files.length : 0 };
+      }, { capture: true, once: true });
+    }`,
   });
-  const files = probe?.result?.value ?? null;
-  if (!Array.isArray(files) || files.length !== paths.length) {
-    throw new ShellError(
-      ERR.BAD_ARGS,
-      `Chrome reported success but the input holds ${Array.isArray(files) ? files.length : 0} of ${paths.length} file(s).`,
-      { selector },
-    );
-  }
 
-  await logOk('page_upload', { tabId: id }, started, { files: files.length, selector });
-  return {
-    ok: true,
-    tabId: id,
-    selector,
-    count: files.length,
-    files,
-    multiple: attrs.multiple !== undefined,
-    accept: attrs.accept ?? null,
-  };
+  try {
+    await dbg.sendCommand(id, 'DOM.setFileInputFiles', { files: paths, objectId });
+
+    // Give the renderer a moment to dispatch change; the loop stops as soon as the
+    // listener speaks, so a page that keeps the files still returns immediately.
+    let observed = null;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      const state = await dbg.sendCommand(id, 'Runtime.callFunctionOn', {
+        objectId,
+        returnByValue: true,
+        functionDeclaration: `function () {
+          return {
+            files: this.files ? [...this.files].map((f) => ({ name: f.name, size: f.size, type: f.type })) : [],
+            upload: this.__casUpload ?? null,
+          };
+        }`,
+      });
+      observed = state?.result?.value ?? null;
+      if (observed?.upload?.fired) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+
+    const files = Array.isArray(observed?.files) ? observed.files : [];
+    const change = observed?.upload ?? null;
+    const delivered = (change?.fired && change.count >= paths.length) || files.length >= paths.length;
+
+    if (!delivered) {
+      /**
+       * Say what was actually targeted. "0 of 1" alone leaves the caller choosing
+       * between a wrong selector and a page quirk, so the matches are listed - one
+       * extra round trip, on the failure path only.
+       */
+      const listing = await dbg.sendCommand(id, 'Runtime.evaluate', {
+        expression: `[...document.querySelectorAll(${JSON.stringify(selector)})].slice(0, 5).map((el, i) => ({
+          index: i,
+          id: el.id || null,
+          name: el.getAttribute('name'),
+          accept: el.getAttribute('accept'),
+          disabled: el.disabled === true,
+          rendered: Boolean(el.offsetParent),
+          files: el.files ? el.files.length : null,
+        }))`,
+        returnByValue: true,
+      }).catch(() => null);
+      const inputs = listing?.result?.value ?? [];
+      throw new ShellError(
+        ERR.BAD_ARGS,
+        `The input did not take the files: no change event, and it holds ${files.length} of ` +
+          `${paths.length}. Matches (${meta.matches ?? '?'}): ${JSON.stringify(inputs)}. ` +
+          'Pick one by index, or target the control that opens the picker.',
+        { selector, index, matched: meta.matches ?? null, inputs },
+      );
+    }
+
+    await logOk('page_upload', { tabId: id }, started, { files: paths.length, selector });
+    return {
+      ok: true,
+      tabId: id,
+      selector,
+      matched: meta.matches ?? null,
+      count: paths.length,
+      files: files.length ? files : null,
+      // True when the page took the files and cleared the input afterwards, which is
+      // what every uploader with a preview does.
+      consumedByPage: files.length < paths.length,
+      changeEvent: change,
+      multiple: Boolean(meta.multiple),
+      accept: meta.accept ?? null,
+    };
+  } finally {
+    await dbg.sendCommand(id, 'Runtime.releaseObjectGroup', { objectGroup: 'page_upload' }).catch(() => {});
+  }
 }
 
 async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {

@@ -570,6 +570,15 @@ export const TOOLS = [
           items: { type: 'string', minLength: 1 },
           description: 'Absolute paths of the files to attach, in the order the page should see them.',
         },
+        index: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 200,
+          default: 0,
+          description:
+            'Which match to use when the selector matches several inputs. A page with more than one '
+            + 'uploader needs this, and the failure message lists the matches so the choice is informed.',
+        },
       },
       required: ['paths'],
       additionalProperties: false,

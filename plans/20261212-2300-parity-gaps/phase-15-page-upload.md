@@ -84,3 +84,43 @@ việc grant origin, và upload đi qua `action()` nên Pause chặn nó như m�
 Không thêm quyền Chrome nào: `debugger` đã có, và `DOM.setFileInputFiles` đi qua nó. Không
 đụng tới `file://` — tool này gắn file vào một trang http(s) đang được grant, không mở file
 như một trang.
+
+### T15.5 — Đo trên site thật: trang tự xoá input sau khi đọc
+
+Lần chạy đầu trên `github.com/organizations/chrome-agent-shell/settings/profile` báo:
+
+```
+Chrome accepted the files but the input holds 0 of 1
+```
+
+Nhưng ảnh chụp màn hình cho thấy GitHub **đã** mở "Crop your new profile picture" với
+đúng ảnh. Nguyên nhân: uploader đọc `File` rồi tự đặt `input.value = ''`, nên `input.files`
+rỗng ngay sau khi gắn. Một phép kiểm "files phải còn đó" biến một lần upload thành công
+thành lỗi.
+
+Cách sửa, và đây là hợp đồng của tool từ giờ:
+
+1. Trước khi gắn, cài listener `change` ở **capture phase** trên chính input, để nó chạy
+   trước handler của trang và ghi lại `files.length` tại thời điểm sự kiện.
+2. Gắn file. Sau đó chờ tối đa ~500 ms cho listener lên tiếng, đọc song song `files` hiện tại.
+3. Thành công khi `change` đã bắn với đủ số file, **hoặc** `files` vẫn còn đủ. Bằng chứng là
+   "trang đã nhận", không phải "input còn giữ".
+4. Kết quả nói rõ `consumedByPage: true` khi trang lấy file rồi xoá input.
+
+Cũng từ lần chạy này: `nodeId` không đủ. Lần đầu tool dùng `DOM.querySelector` rồi
+`DOM.setFileInputFiles({nodeId})`; Chrome nhận lệnh, node bị thay, input rỗng. Chuyển sang
+`objectId` từ `Runtime.evaluate` thì gắn và đọc lại trên đúng một handle.
+
+Ba chi tiết nữa đo được, đều đã thành assertion trong G-Upload:
+
+- input file **ẩn** nằm trong outline với `ref: null`; input file **hiện** thì có ref (bấm vào
+  sẽ mở hộp chọn file của OS — đúng thứ tool này để tránh);
+- trang có thể có nhiều `input[type=file]` (GitHub: một cái cho avatar), nên có tham số `index`;
+- khi thất bại, message liệt kê các input khớp kèm `id`, `accept`, `disabled`, `rendered`,
+  `files` — để lần sau không phải đoán.
+
+Đo trên trang settings của GitHub:
+
+```js
+[{ index: 0, id: "avatar-upload-input", accept: null, disabled: false, rendered: false, files: 0 }]
+```
