@@ -63,6 +63,10 @@ export function findChromeForTesting() {
 }
 
 export function resolveChrome(channel) {
+  // Any Chromium binary can be named directly, so the same gates can be pointed at
+  // Edge or Brave without teaching this file about each vendor's install path.
+  // That is what turns "should work in other browsers" into a measurement.
+  if (process.env.CODEWHALE_CHROME_BIN) return process.env.CODEWHALE_CHROME_BIN;
   if (channel === 'stable') return STABLE_PATH;
   if (channel === 'testing') return findChromeForTesting();
   throw new Error(`unknown channel ${channel}`);
@@ -190,12 +194,28 @@ export async function launchWithExtension({
     ...extraArgs,
   ];
   // Chrome for Testing still honours the flag; stable ignores it (137+).
-  if (extension && channel === 'testing') {
+  const explicitBinary = Boolean(process.env.CODEWHALE_CHROME_BIN);
+  if (extension && (channel === 'testing' || explicitBinary)) {
     args.push(`--disable-extensions-except=${EXT_PATH}`, `--load-extension=${EXT_PATH}`);
   }
   args.push('about:blank');
 
-  const proc = spawn(executablePath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  // Give the browser its own HOME.
+  //
+  // Native messaging host manifests live under ~/Library/Application Support/<browser>/,
+  // so a browser started with the real HOME finds the host this machine installed and
+  // connects to the real daemon. Chrome for Testing never noticed because its manifests
+  // live in a different folder, but a gate run on real Edge picked up the developer's own
+  // daemon: the panel showed "connected" when the gate expected the setup block, and MCP
+  // calls went to port 8899 instead of the fixture's port. That made the result depend on
+  // what the person running it had installed.
+  //
+  // With HOME pointed inside the throwaway profile the lookup finds nothing, so every
+  // gate sees the same empty machine. Measured on Edge 159: 4 failures before, 0 after.
+  const proc = spawn(executablePath, args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, HOME: userDataDir },
+  });
   const stderr = [];
   proc.stderr.on('data', (b) => stderr.push(b.toString()));
 
@@ -207,7 +227,7 @@ export async function launchWithExtension({
   const browserCdp = await new BrowserCdp(version.webSocketDebuggerUrl).connect();
 
   let extensionLoadError = null;
-  if (extension && channel !== 'testing') {
+  if (extension && channel !== 'testing' && !explicitBinary) {
     try {
       const res = await browserCdp.send('Extensions.loadUnpacked', { path: EXT_PATH });
       if (!res?.id) throw new Error('Extensions.loadUnpacked returned no id');

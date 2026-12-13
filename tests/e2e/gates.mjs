@@ -20,11 +20,19 @@ import { chromeVersion, resolveChrome } from './_harness.mjs';
 
 const channel = process.env.CODEWHALE_CHROME || 'testing';
 
-test('gate run: the requested Chrome channel exists', () => {
+test('gate run: the requested browser exists and is a Chromium build', () => {
   const executablePath = resolveChrome(channel);
   const version = chromeVersion(executablePath);
   console.log(`gates running on ${channel}: ${version} (${executablePath})`);
-  assert.match(version, /Chrome/, `could not read a version from ${executablePath}: ${version}`);
+  // This used to require the word Chrome, which made the file unable to describe
+  // anything else. Any Chromium build is a valid target now (Edge was measured), so the
+  // assertion names the engines that matter: a WebKit or Gecko build would not have
+  // chrome.debugger at all and every gate below would fail for the same reason.
+  assert.match(
+    version,
+    /Chrome|Chromium|Edge|Brave|Vivaldi|OPR/,
+    `could not read a Chromium version from ${executablePath}: ${version}`,
+  );
   if (channel === 'stable') {
     assert.doesNotMatch(
       version,
