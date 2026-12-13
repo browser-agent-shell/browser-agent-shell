@@ -1,0 +1,10 @@
+# The Sponsor button in the repository header, and what it offers.
+#
+# `github` only renders when the account has a GitHub Sponsors listing, which
+# vuvv-dev does. `ko_fi` takes the handle, not the URL.
+#
+# Restored on 2026-12-13 at the owner's request. It was removed earlier the same day
+# because the sponsors page had no published tiers, so the button led nowhere useful;
+# the side panel's Ko-fi and Sponsor links are a separate surface and never changed.
+github: vuvv-dev
+ko_fi: vovanvu

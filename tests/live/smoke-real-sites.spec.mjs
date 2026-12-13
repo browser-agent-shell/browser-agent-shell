@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { launchWithExtension, swCall } from './_harness.mjs';
+import { launchWithExtension, swCall } from '../e2e/_harness.mjs';
 
 const WIKI = 'https://en.wikipedia.org/wiki/Main_Page';
 const MDN_SELECT = 'https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/select';

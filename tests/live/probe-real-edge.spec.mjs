@@ -11,7 +11,7 @@
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { launchWithExtension, swCall } from './_harness.mjs';
+import { launchWithExtension, swCall } from '../e2e/_harness.mjs';
 
 const WIKI = 'https://en.wikipedia.org/wiki/Main_Page';
 
@@ -88,7 +88,7 @@ test('probe: page_select against a large option list, and a wrong label', async 
 
   // A local page, because about:blank is a privileged origin the tool refuses to drive - which
   // is correct, and is what the first version of this probe measured instead of the select.
-  const { startServer } = await import('./_harness.mjs');
+  const { startServer } = await import('../e2e/_harness.mjs');
   const server = await startServer(`<!doctype html><title>big</title>
     <select id="c">${Array.from({ length: 250 }, (_, i) => `<option value="v${i}">Country ${i}</option>`).join('')}</select>`);
   t.after(async () => { await server.close(); });
