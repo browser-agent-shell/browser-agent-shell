@@ -187,7 +187,7 @@ schemas live in [`shared/mcp-tools.mjs`](shared/mcp-tools.mjs).
 | --- | --- |
 | `tabs_list` | Open tabs, with ownership, group and which one is the target |
 | `page_snapshot` | Interactive elements with `[eN]` refs, boxes, roles, names. `maxDepth` 5 to 300 |
-| `page_get_text` | Page text, taken from the content region rather than the navigation |
+| `page_get_text` | Page text as the person sees it, from the content region (or the whole page with `scope: "body"`), read in pieces with `offset`/`nextOffset`; never field values |
 | `page_find` | Locate elements by name, returning refs and boxes |
 | `page_frames` | Frame tree, for content inside iframes |
 | `page_screenshot` | PNG of the viewport, a clipped element, or the whole page with `fullPage` |

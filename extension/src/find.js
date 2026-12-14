@@ -174,8 +174,21 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
  * reference to module scope. A call to a module-level helper throws
  * "contentRoot is not defined" inside the page - which surfaced as
  * "Cannot read properties of null (reading 'text')" one layer up.
+ *
+ * The text is built by walking the live DOM, not by reading innerText:
+ *  - innerText of a detached clone behaves like textContent: it returns text the
+ *    person cannot see (display:none, visibility:hidden) and loses every line
+ *    break, so paragraphs, list items and table cells run together.
+ *  - innerText of the live element is worse for safety: it returns what was typed
+ *    into a contenteditable and every option of a select.
+ *  - Neither enters shadow roots or same-origin iframes.
+ * The walk follows the same rules innerText does for layout (block breaks, two
+ * breaks around <p>, tabs between cells, <br>), skips what is not rendered, and
+ * replaces every form control with its label.
  */
-export function pageText({ maxChars = 20000 } = {}) {
+export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetMs = 2500 } = {}) {
+  const started = performance.now();
+
   function contentRoot() {
     const explicit = document.querySelector('main, [role="main"], article');
     if (explicit && (explicit.innerText ?? '').trim().length > 200) return explicit;
@@ -197,24 +210,189 @@ export function pageText({ maxChars = 20000 } = {}) {
     return best;
   }
 
-  const root = contentRoot();
-  const clone = root ? root.cloneNode(true) : null;
-  if (!clone) return { text: '', totalChars: 0, truncated: false };
-  for (const junk of clone.querySelectorAll('script,style,noscript,svg,template,iframe')) junk.remove();
-  // Form controls are replaced by their labels: a value must never be read, and
-  // innerText of the original would not include it anyway - but the clone makes
-  // that a property of the code rather than of innerText's behaviour.
-  for (const control of clone.querySelectorAll('input,textarea,select')) {
-    const label = control.getAttribute('aria-label') ?? control.getAttribute('placeholder') ?? '';
-    control.replaceWith(document.createTextNode(label ? `[${label}]` : ''));
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'HEAD', 'TITLE', 'META', 'LINK']);
+  const CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+  const counts = { crossOriginFrames: 0, sameOriginFrames: 0, openShadowRoots: 0, closedShadowRoots: 0 };
+  let visited = 0;
+  let timedOut = false;
+
+  // Items are strings (text) or numbers (required line breaks). Consecutive
+  // breaks collapse to the largest, as innerText's "required line break count".
+  const items = [];
+  const text = (s, pre) => items.push({ s, pre });
+  const brk = (n) => items.push(n);
+
+  function styleOf(el) {
+    const view = el.ownerDocument?.defaultView ?? window;
+    try {
+      return view.getComputedStyle(el);
+    } catch {
+      return null;
+    }
   }
-  const full = (clone.innerText ?? clone.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim();
-  const truncated = full.length > maxChars;
+
+  function labelOf(el) {
+    const label = el.getAttribute('aria-label') ?? el.getAttribute('placeholder') ?? '';
+    return label.trim();
+  }
+
+  function shadowOf(el) {
+    if (el.shadowRoot) {
+      counts.openShadowRoots += 1;
+      return el.shadowRoot;
+    }
+    if (!el.tagName.includes('-')) return null;
+    // A closed root: the page cannot see it, the extension's isolated world can.
+    let closed = null;
+    try {
+      closed = globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null;
+    } catch {
+      closed = null;
+    }
+    if (closed) counts.closedShadowRoots += 1;
+    return closed;
+  }
+
+  function walkChildren(parent, visible, pre) {
+    for (const child of parent.childNodes) {
+      if (timedOut) return;
+      walkNode(child, visible, pre);
+    }
+  }
+
+  function walkNode(node, visible, pre) {
+    if (++visited % 500 === 0 && performance.now() - started > budgetMs) {
+      timedOut = true;
+      return;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (visible && node.nodeValue) text(node.nodeValue, pre);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    const el = node;
+    const tag = el.tagName.toUpperCase();
+    if (SKIP.has(tag)) return;
+
+    const style = styleOf(el);
+    const display = style?.display ?? 'inline';
+    if (display === 'none') return;
+
+    // A field's value is the person's data: never read it, whatever kind of field.
+    // The label stands in for it so the agent still knows a field is there.
+    if (CONTROLS.has(tag) || el.isContentEditable) {
+      const label = labelOf(el);
+      if (label) text(` [${label}] `, false);
+      return;
+    }
+
+    if (tag === 'BR') {
+      text('\n', true);
+      return;
+    }
+
+    // visibility is inherited and a child can turn it back on, so it hides only
+    // this element's own text nodes, never its subtree.
+    const isVisible = style ? style.visibility === 'visible' : visible;
+    const ws = style?.whiteSpace ?? (pre ? 'pre' : 'normal');
+    const isPre = /^pre|break-spaces/.test(ws) || (style?.whiteSpaceCollapse ?? '').startsWith('preserve');
+
+    const isBlock = !(display.startsWith('inline') || display === 'contents' || display.startsWith('ruby') || display === 'table-cell');
+    const isRow = display === 'table-row';
+    const breaks = tag === 'P' ? 2 : isBlock || isRow ? 1 : 0;
+    if (breaks) brk(breaks);
+
+    if (tag === 'IFRAME' || tag === 'FRAME') {
+      let doc = null;
+      try {
+        doc = el.contentDocument;
+      } catch {
+        doc = null;
+      }
+      if (doc?.body) {
+        counts.sameOriginFrames += 1;
+        walkNode(doc.body, true, false);
+      } else {
+        counts.crossOriginFrames += 1;
+      }
+    } else if (tag === 'SLOT') {
+      const assigned = el.assignedNodes({ flatten: true });
+      if (assigned.length) for (const n of assigned) walkNode(n, isVisible, isPre);
+      else walkChildren(el, isVisible, isPre);
+    } else if (tag === 'DETAILS' && !el.open) {
+      // A closed <details> renders only its summary.
+      const summary = [...el.children].find((c) => c.tagName === 'SUMMARY');
+      if (summary) walkNode(summary, isVisible, isPre);
+    } else if (style?.contentVisibility === 'hidden') {
+      // Rendered box, unrendered contents.
+    } else {
+      const shadow = shadowOf(el);
+      walkChildren(shadow ?? el, isVisible, isPre);
+    }
+
+    if (display === 'table-cell' && el.nextElementSibling) text('\t', true);
+    if (breaks) brk(breaks);
+  }
+
+  function assemble() {
+    const out = [];
+    let pending = 0; // breaks waiting to be written
+    let atLineStart = true;
+    const trimEnd = () => {
+      const last = out.length - 1;
+      if (last >= 0 && !out[last].pre) out[last].s = out[last].s.replace(/ +$/, '');
+    };
+    for (const item of items) {
+      if (typeof item === 'number') {
+        pending = Math.max(pending, item);
+        continue;
+      }
+      let s = item.pre ? item.s : item.s.replace(/[ \t\n\r\f]+/g, ' ');
+      if (!item.pre) {
+        // Collapsible space at the start of a line, or after a space, is dropped -
+        // before any pending break is written, so whitespace between two blocks
+        // cannot turn into an extra blank line.
+        const lineStart = pending > 0 || atLineStart;
+        if (lineStart || (out.length && / $/.test(out[out.length - 1].s))) s = s.replace(/^ +/, '');
+      }
+      if (!s) continue;
+      if (pending) {
+        if (out.length) {
+          trimEnd();
+          out.push({ s: '\n'.repeat(pending), pre: true });
+        }
+        pending = 0;
+      }
+      out.push({ s, pre: item.pre });
+      atLineStart = item.pre && s.endsWith('\n');
+    }
+    trimEnd();
+    return out.map((o) => o.s).join('').replace(/\n{3,}/g, '\n\n').trim();
+  }
+
+  const root = scope === 'body' ? document.body : contentRoot();
+  if (root) walkNode(root, true, false);
+  const full = root ? assemble() : '';
+
+  const start = Math.max(0, Math.min(Math.floor(offset) || 0, full.length));
+  const end = Math.min(full.length, start + maxChars);
+  const nextOffset = end < full.length ? end : null;
   return {
-    text: truncated ? full.slice(0, maxChars) : full,
+    text: full.slice(start, end),
     totalChars: full.length,
-    truncated,
+    offset: start,
+    nextOffset,
+    // True when there is more to read, or when the walk ran out of time and the
+    // total itself is short. truncatedReason says which.
+    truncated: nextOffset !== null || timedOut,
+    truncatedReason: timedOut ? 'time' : nextOffset !== null ? 'maxChars' : null,
     // Named so a caller can tell which region it read, and argue with it.
     region: root && root !== document.body ? root.tagName.toLowerCase() : 'body',
+    scope,
+    frames: { sameOrigin: counts.sameOriginFrames },
+    shadowRoots: { open: counts.openShadowRoots, closed: counts.closedShadowRoots },
+    // What could not be read is counted, so missing text is never mistaken for none.
+    skipped: { crossOriginFrames: counts.crossOriginFrames },
+    ms: Math.round(performance.now() - started),
   };
 }

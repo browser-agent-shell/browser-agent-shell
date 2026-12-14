@@ -159,6 +159,139 @@ test('G-ReadText: page text is readable and contains no field values', async (t)
   assert.ok(tiny.totalChars > 40, 'the full length is still reported');
 });
 
+// A page built to catch every way page text can be wrong: text the person cannot
+// see, layout that runs together, content behind a shadow root or in an iframe,
+// and every kind of field whose value is the person's data.
+const LAYOUT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>layout page</title></head><body>
+<nav><a href="/">Home</a> <a href="/docs">Docs</a> NAV-MARKER</nav>
+<main>
+  <h1>Layout title</h1>
+  <p>Para one. ${'Words that make the main region long enough to be chosen. '.repeat(8)}</p>
+  <p>Para two.</p>
+  line A<br>line B
+  <ul><li>item 1</li><li>item 2</li></ul>
+  <table><tr><td>c1</td><td>c2</td></tr></table>
+  <div style="display:none">HIDDEN-DISPLAY-NONE</div>
+  <span hidden>HIDDEN-ATTR</span>
+  <div style="visibility:hidden">HIDDEN-VISIBILITY <span style="visibility:visible">SHOWN-INSIDE-HIDDEN</span></div>
+  <details><summary>Summary line</summary>HIDDEN-IN-CLOSED-DETAILS</details>
+  <open-card><span>SLOTTED-MARKER</span></open-card>
+  <closed-card></closed-card>
+  <iframe srcdoc="<p>IFRAME-MARKER</p>"></iframe>
+  <iframe src="data:text/html,<p>CROSS-ORIGIN-MARKER</p>"></iframe>
+  <input aria-label="Email" value="value-in-input">
+  <textarea aria-label="Note">default-textarea</textarea>
+  <select aria-label="Plan"><option>OPTION-ONE</option><option selected>OPTION-TWO</option></select>
+  <div contenteditable="true">TYPED-IN-EDITABLE</div>
+</main>
+<aside>ASIDE-MARKER</aside><footer>FOOTER-MARKER</footer>
+<script>
+  customElements.define('open-card', class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<p>SHADOW-MARKER</p><slot></slot>'; }
+  });
+  customElements.define('closed-card', class extends HTMLElement {
+    constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<p>CLOSED-SHADOW-MARKER</p>'; }
+  });
+</script></body></html>`;
+
+async function layoutSetup(t) {
+  const fx = await fixture({ html: LAYOUT_PAGE, viewport: { width: 1000, height: 800 } });
+  t.after(() => fx.close());
+  await fx.page.fill('textarea', 'typed-in-textarea');
+  await fx.page.waitForTimeout(200);
+  return fx;
+}
+
+test('G-ReadText-Visible: text the person cannot see is not returned', async (t) => {
+  const fx = await layoutSetup(t);
+  const { text } = await fx.call('pageGetText', { tabId: fx.tabId });
+  for (const hidden of ['HIDDEN-DISPLAY-NONE', 'HIDDEN-ATTR', 'HIDDEN-VISIBILITY', 'HIDDEN-IN-CLOSED-DETAILS']) {
+    assert.equal(text.includes(hidden), false, `hidden text leaked: ${hidden}\n---\n${text}`);
+  }
+  // visibility can be turned back on by a child; that text is on screen.
+  assert.match(text, /SHOWN-INSIDE-HIDDEN/);
+  assert.match(text, /Summary line/, 'a closed details still shows its summary');
+});
+
+test('G-ReadText-Layout: blocks, list items, line breaks and cells keep their lines', async (t) => {
+  const fx = await layoutSetup(t);
+  const { text } = await fx.call('pageGetText', { tabId: fx.tabId });
+  assert.match(text, /^Layout title\n\nPara one\./, `heading on its own line:\n${text.slice(0, 120)}`);
+  assert.match(text, /line A\nline B/, 'a <br> is a line break');
+  assert.match(text, /item 1\nitem 2/, 'list items are on their own lines');
+  assert.match(text, /c1\tc2/, 'table cells are separated by a tab');
+  assert.doesNotMatch(text, /\n{3,}/, 'never more than one blank line');
+});
+
+test('G-ReadText-Reach: shadow roots and same-origin iframes are read; what is not is counted', async (t) => {
+  const fx = await layoutSetup(t);
+  const result = await fx.call('pageGetText', { tabId: fx.tabId });
+  assert.match(result.text, /SHADOW-MARKER/, 'open shadow root');
+  assert.match(result.text, /SLOTTED-MARKER/, 'light DOM through a slot');
+  assert.match(result.text, /CLOSED-SHADOW-MARKER/, 'closed shadow root, through chrome.dom');
+  assert.match(result.text, /IFRAME-MARKER/, 'same-origin iframe');
+  assert.equal(result.text.includes('CROSS-ORIGIN-MARKER'), false);
+  assert.equal(result.skipped.crossOriginFrames, 1, 'the cross-origin frame is counted, not ignored');
+  assert.equal(result.frames.sameOrigin, 1);
+  assert.deepEqual(result.shadowRoots, { open: 1, closed: 1 });
+});
+
+test('G-ReadText-NoValues: no field value of any kind is returned, only labels', async (t) => {
+  const fx = await layoutSetup(t);
+  const { text } = await fx.call('pageGetText', { tabId: fx.tabId, scope: 'body' });
+  for (const secret of [
+    'value-in-input',
+    'default-textarea',
+    'typed-in-textarea',
+    'OPTION-ONE',
+    'OPTION-TWO',
+    'TYPED-IN-EDITABLE',
+  ]) {
+    assert.equal(text.includes(secret), false, `page text leaked a field value: ${secret}\n---\n${text}`);
+  }
+  for (const label of ['[Email]', '[Note]', '[Plan]']) assert.ok(text.includes(label), `label ${label} stands in`);
+});
+
+test('G-ReadText-Paging: offset/nextOffset walks the whole text, piece by piece', async (t) => {
+  const fx = await layoutSetup(t);
+  const whole = await fx.call('pageGetText', { tabId: fx.tabId, scope: 'body', maxChars: 200000 });
+  assert.equal(whole.nextOffset, null);
+  assert.equal(whole.truncated, false);
+
+  let joined = '';
+  let offset = 0;
+  let calls = 0;
+  let last;
+  while (offset !== null) {
+    last = await fx.call('pageGetText', { tabId: fx.tabId, scope: 'body', maxChars: 100, offset });
+    assert.equal(last.offset, offset);
+    assert.equal(last.documentId, whole.documentId, 'same document on every call');
+    joined += last.text;
+    offset = last.nextOffset;
+    assert.ok(++calls < 100, 'paging terminates');
+  }
+  assert.ok(calls > 1, 'the text needed more than one page');
+  assert.equal(joined, whole.text, 'the pages join into exactly the whole text');
+  assert.equal(last.truncated, false);
+  assert.equal(last.truncatedReason, null);
+
+  const past = await fx.call('pageGetText', { tabId: fx.tabId, scope: 'body', offset: whole.totalChars + 50 });
+  assert.equal(past.text, '');
+  assert.equal(past.nextOffset, null);
+});
+
+test('G-ReadText-Scope: "main" skips the navigation, "body" reads the whole page', async (t) => {
+  const fx = await layoutSetup(t);
+  const main = await fx.call('pageGetText', { tabId: fx.tabId });
+  const body = await fx.call('pageGetText', { tabId: fx.tabId, scope: 'body' });
+  assert.equal(main.region, 'main');
+  assert.equal(body.region, 'body');
+  for (const marker of ['NAV-MARKER', 'ASIDE-MARKER', 'FOOTER-MARKER']) {
+    assert.equal(main.text.includes(marker), false, `default scope read ${marker}`);
+    assert.ok(body.text.includes(marker), `scope "body" missed ${marker}`);
+  }
+});
+
 test('G-ReadText: page text reaches the agent inside the untrusted envelope', async (t) => {
   const { fx, daemon } = await setup(t, { daemon: true });
   const res = await daemon.request('tools/call', { name: 'page_get_text', arguments: {} });

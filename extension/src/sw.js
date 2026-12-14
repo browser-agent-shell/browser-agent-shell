@@ -1797,15 +1797,19 @@ async function pageFind({ tabId, query, role, limit = 20, includeHidden = false 
 }
 
 /** Readable page text; never reads field values. */
-async function pageGetText({ tabId, maxChars = 20000 } = {}) {
+async function pageGetText({ tabId, maxChars = 20000, offset = 0, scope = 'main' } = {}) {
   const started = Date.now();
-  const { id } = await action('page_get_text', { tabId, args: { maxChars } });
-  const result = await refs.inject(id, readPageText, [{ maxChars }]);
-  await logOk('page_get_text', { tabId: id }, started, {
+  const { id } = await action('page_get_text', { tabId, args: { maxChars, offset, scope } });
+  // Read before the text so a navigation between two paged calls shows up as a
+  // changed documentId rather than as text that silently stops making sense.
+  const documentId = await refs.currentDocumentId(id);
+  const result = await refs.inject(id, readPageText, [{ maxChars, offset, scope }]);
+  await logOk('page_get_text', { tabId: id, offset, scope }, started, {
     chars: result.text.length,
     truncated: result.truncated,
+    truncatedReason: result.truncatedReason,
   });
-  return { tabId: id, ...result };
+  return { tabId: id, documentId, ...result };
 }
 
 async function pageConsole({ tabId, limit = 50, level } = {}) {
