@@ -22,18 +22,25 @@
       <li>Chrome 136 or newer. This extension is already installed.</li>
       <li>
         Node 22 or newer. On macOS, Homebrew installs it for you as a dependency;
-        from a clone you need it yourself.
+        on Windows and Linux you install it yourself (step 1).
       </li>
       <li>An MCP client, such as Claude Code.</li>
     </ul>
 
     <h2>1. Check Node</h2>
-    <p>In a terminal:</p>
+    <p>In a terminal (on Windows, in PowerShell):</p>
     <pre><code>node --version</code></pre>
     <p>
       It must print <code>v22</code> or higher. If you do not have Node, install it
-      from <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>.
+      from <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>,
+      or on Windows:
     </p>
+    <pre><code>winget install OpenJS.NodeJS.LTS</code></pre>
+    <p>
+      On Windows, close and reopen PowerShell after installing Node, so it sees the new
+      <code>node</code> command. Windows also needs Git for the clone below:
+    </p>
+    <pre><code>winget install Git.Git</code></pre>
 
     <h2>2. Install the daemon</h2>
 
@@ -55,7 +62,32 @@ browser-agent-shell-setup</code></pre>
       <code>browser-agent-shell-setup --dry-run</code> first to see the paths.
     </p>
 
-    <h3>From a clone (any platform)</h3>
+    <h3>On Windows</h3>
+    <p>In PowerShell, from the folder where you keep code:</p>
+    <pre><code>git clone https://github.com/browser-agent-shell/browser-agent-shell
+cd browser-agent-shell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1</code></pre>
+    <p>
+      Windows has no <code>NativeMessagingHosts</code> folder. Each browser reads a
+      per-user registry value under <code>HKEY_CURRENT_USER</code> instead, and the
+      script writes one for Chrome, Chromium, Edge and Brave. It needs no administrator
+      rights. Add <code>-DryRun</code> to the last line to print every path and key
+      first, without writing any.
+    </p>
+    <p>The script writes two files into <code>%LOCALAPPDATA%\browser-agent-shell</code>:</p>
+    <ul>
+      <li>
+        <code>native-host.cmd</code>, a launcher that names <code>node.exe</code> by its
+        full path, because Chrome starts a native host without your PATH;
+      </li>
+      <li>and the host manifest that the registry values point at.</li>
+    </ul>
+    <p>
+      Keep the cloned folder where it is. The launcher runs the daemon from it, so
+      moving or deleting the folder breaks the extension until you run the script again.
+    </p>
+
+    <h3>From a clone (macOS without Homebrew, Linux)</h3>
     <pre><code>git clone https://github.com/browser-agent-shell/browser-agent-shell
 cd browser-agent-shell
 sh install.sh</code></pre>
@@ -74,7 +106,8 @@ sh install.sh</code></pre>
     </ul>
     <p>
       It does not create the pairing secret. The daemon writes that on first start,
-      into <code>~/.browser-agent-shell/session.json</code> with mode 0600, and the
+      into <code>~/.browser-agent-shell/session.json</code> with mode 0600
+      (<code>%USERPROFILE%\.browser-agent-shell</code> on Windows), and the
       host hands it to the extension over the messaging channel. One writer, one
       place, nothing to keep in sync by hand.
     </p>
@@ -93,7 +126,8 @@ sh install.sh</code></pre>
       To run it in a terminal instead, so you can watch its output:
     </p>
     <pre><code>browser-agent-shell</code></pre>
-    <p>From a clone: <code>node daemon/mcp/server.mjs</code>.</p>
+    <p>From a clone, inside the cloned folder (the same on Windows):</p>
+    <pre><code>node daemon/mcp/server.mjs --serve</code></pre>
     <p>
       Leave it running. The extension polls it, so the panel changes by itself the
       moment it answers. You can press <strong>Check again</strong> in the side panel
@@ -101,8 +135,12 @@ sh install.sh</code></pre>
     </p>
 
     <h2>4. Point your MCP client at it</h2>
-    <p>For Claude Code, add the server once:</p>
-    <pre><code>claude mcp add browser-agent-shell -- node /path/to/daemon/mcp/server.mjs</code></pre>
+    <p>For Claude Code, add the server once. With Homebrew:</p>
+    <pre><code>claude mcp add browser-agent-shell -s user -- browser-agent-shell</code></pre>
+    <p>From a clone on macOS or Linux, with the folder you cloned into:</p>
+    <pre><code>claude mcp add browser-agent-shell -s user -- node /path/to/browser-agent-shell/daemon/mcp/server.mjs</code></pre>
+    <p>On Windows, in PowerShell, with the folder you cloned into:</p>
+    <pre><code>claude mcp add browser-agent-shell -s user -- node C:\path\to\browser-agent-shell\daemon\mcp\server.mjs</code></pre>
     <p>
       Other clients take the same shape: a stdio command that starts
       <code>daemon/mcp/server.mjs</code>. There is no port to open and no URL to
@@ -116,14 +154,16 @@ sh install.sh</code></pre>
       <dt>The native messaging host is missing</dt>
       <dd>
         The installer did not finish, or it wrote the manifest for a different
-        browser than the one you are using. Re-run
-        <code>sh install.sh</code> and restart Chrome.
+        browser than the one you are using. Re-run the installer
+        (<code>sh install.sh</code>, or <code>scripts\install-windows.ps1</code> on
+        Windows), then quit the browser completely and open it again.
       </dd>
 
       <dt>The relay is installed but nothing is listening</dt>
       <dd>
-        The daemon is not running. Start it with <code>browser-agent-shell</code> and
-        leave that terminal open.
+        The daemon is not running. Start it with <code>browser-agent-shell</code>, or
+        <code>node daemon/mcp/server.mjs --serve</code> from a clone, and leave that
+        terminal open.
       </dd>
 
       <dt>The daemon refused this extension</dt>
@@ -153,7 +193,13 @@ brew uninstall browser-agent-shell
 brew untap browser-agent-shell/browser-agent-shell
 rm -rf ~/.browser-agent-shell</code></pre>
     <p>
-      From a clone instead: <code>sh install.sh --uninstall</code>. The last line
+      From a clone instead: <code>sh install.sh --uninstall</code>. On Windows, in
+      PowerShell inside the cloned folder:
+    </p>
+    <pre><code>powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Uninstall
+Remove-Item -Recurse -Force "$env:USERPROFILE\.browser-agent-shell"</code></pre>
+    <p>
+      Then delete the cloned folder. The last line of each block
       removes the pairing secret and the session file; leave it out if you plan to
       reinstall. Removing the extension from Chrome removes the rest.
     </p>
@@ -163,5 +209,6 @@ rm -rf ~/.browser-agent-shell</code></pre>
       over its body. A local program without the secret cannot drive the agent, and
       cannot unpause it either.
     </p>
+    <script src="setup.js"></script>
   </body>
 </html>
