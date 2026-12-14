@@ -306,7 +306,12 @@ export async function createBridge({
       });
     }, job.execMs);
     job.timer.unref?.();
-    sendJson(res, 200, { job: { id: job.id, tool: job.tool, args: job.args, clientId: job.clientId } }, headers);
+    sendJson(
+      res,
+      200,
+      { job: { id: job.id, tool: job.tool, args: job.args, clientId: job.clientId, execMs: job.execMs } },
+      headers,
+    );
   }
 
   function pump() {

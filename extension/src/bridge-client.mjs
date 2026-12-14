@@ -191,10 +191,43 @@ function callTool(name, args) {
   return api[fnName](args ?? {});
 }
 
+// Used when the daemon does not say how long a job may run (a daemon before 0.1.1).
+const DEFAULT_EXEC_MS = 90_000;
+
+/**
+ * Run one job, but never for longer than the daemon will wait for it.
+ *
+ * The poll loop runs one job at a time, so a tool call that never settles (a page
+ * frozen by a dialog, an injection into a document that is going away) used to stop
+ * every later job from being picked up until the browser restarted. Past the
+ * deadline the loop moves on; the call is abandoned, not cancelled, so the result
+ * says it may still have acted.
+ */
 async function runJob(job) {
+  const execMs = Number(job.execMs) > 0 ? Number(job.execMs) : DEFAULT_EXEC_MS;
+  // Report a little before the daemon gives up, so the agent hears why.
+  const deadline = Math.max(1_000, execMs - 2_000);
+  let timer;
   try {
     // Ownership checks inside the call are per MCP client.
-    const result = await runAsClient(job.clientId, () => callTool(job.tool, job.args));
+    const call = runAsClient(job.clientId, () => callTool(job.tool, job.args));
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(
+        () =>
+          reject(
+            Object.assign(
+              new Error(
+                `${job.tool} did not finish within ${Math.round(deadline / 1000)} s in the browser, ` +
+                  'so the extension stopped waiting and took the next job. It may still have acted: ' +
+                  'check the page before retrying. A page frozen by a dialog is the usual cause.',
+              ),
+              { code: 'TOOL_STUCK' },
+            ),
+          ),
+        deadline,
+      );
+    });
+    const result = await Promise.race([call, expired]);
     return { ok: true, result };
   } catch (err) {
     return {
@@ -202,6 +235,8 @@ async function runJob(job) {
       code: err?.code ?? 'ERROR',
       message: String(err?.message ?? err),
     };
+  } finally {
+    clearTimeout(timer);
   }
 }
 
