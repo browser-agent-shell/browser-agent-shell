@@ -937,18 +937,16 @@ async function pageWaitFor({
     };
   }
 
-  let networkQuiet = null;
-  if (kind === 'idle') {
-    // The network side is only visible from here: the page cannot see requests the browser
-    // makes on its own behalf.
-    networkQuiet = await waitForNetworkQuiet(id, Math.min(timeoutMs, 30000), quietMs).catch(() => null);
-  }
+  // The network side is only visible from here: the page cannot see requests the browser
+  // makes on its own behalf. It runs alongside the DOM wait, not before it, so the whole
+  // wait is bounded by timeoutMs rather than twice that.
+  const networkWait =
+    kind === 'idle' ? waitForNetworkQuiet(id, Math.min(timeoutMs, 30000), quietMs).catch(() => null) : null;
 
-  const result = await refs.inject(
-    id,
-    wait.waitInPage,
-    [{ kind, selector, text, state, quietMs, timeoutMs, startDocumentId: beforeDoc }],
-  );
+  const [result, networkQuiet] = await Promise.all([
+    refs.inject(id, wait.waitInPage, [{ kind, selector, text, state, quietMs, timeoutMs, startDocumentId: beforeDoc }]),
+    networkWait,
+  ]);
 
   let payload = { ...result };
 
@@ -1008,31 +1006,50 @@ async function waitForNewDocument(tabId, since, timeoutMs) {
  * Network is enabled only for the duration: leaving it on would record every request the
  * person's own browsing makes, which is not this tool's business.
  */
+// A request open longer than this is a stream (SSE, long-poll), not page loading: a
+// realtime app keeps one open forever, and counting it would make "idle" unreachable.
+const LONG_LIVED_REQUEST_MS = 10_000;
+
 async function waitForNetworkQuiet(tabId, timeoutMs, quietMs) {
   const started = Date.now();
-  let inFlight = 0;
+  const open = new Map(); // requestId -> { at, stream }
   let lastChange = Date.now();
-  const listener = (source, method) => {
+  const listener = (source, method, params) => {
     if (source?.tabId !== tabId) return;
     if (method === 'Network.requestWillBeSent') {
-      inFlight += 1;
+      open.set(params?.requestId, { at: Date.now(), stream: params?.type === 'EventSource' });
       lastChange = Date.now();
     } else if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') {
-      inFlight = Math.max(0, inFlight - 1);
-      lastChange = Date.now();
+      if (open.delete(params?.requestId)) lastChange = Date.now();
     }
+  };
+  const counts = () => {
+    let busy = 0;
+    let longLived = 0;
+    const now = Date.now();
+    for (const r of open.values()) {
+      if (r.stream || now - r.at > LONG_LIVED_REQUEST_MS) longLived += 1;
+      else busy += 1;
+    }
+    return { busy, longLived };
   };
   await dbg.sendCommand(tabId, 'Network.enable').catch(() => {});
   chrome.debugger.onEvent.addListener(listener);
   try {
     while (Date.now() - started < timeoutMs) {
       const quietFor = Date.now() - lastChange;
-      if (inFlight === 0 && quietFor >= quietMs) {
-        return { ok: true, waitedMs: Date.now() - started, matched: { inFlight, quietMs } };
+      const { busy, longLived } = counts();
+      if (busy === 0 && quietFor >= quietMs) {
+        return { ok: true, waitedMs: Date.now() - started, matched: { inFlight: 0, quietMs, ignoredLongLived: longLived } };
       }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    return { ok: false, waitedMs: Date.now() - started, matched: { inFlight, quietMs, timedOut: true } };
+    const { busy, longLived } = counts();
+    return {
+      ok: false,
+      waitedMs: Date.now() - started,
+      matched: { inFlight: busy, quietMs, ignoredLongLived: longLived, timedOut: true },
+    };
   } finally {
     chrome.debugger.onEvent.removeListener(listener);
     await dbg.sendCommand(tabId, 'Network.disable').catch(() => {});
@@ -2216,8 +2233,11 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
       action: `Batch ${step.index + 1}/${declared.length}`,
     }).catch(() => {});
     try {
-      await toolFns[step.tool]({ tabId: id, ...step.args });
-      results.push({ index: step.index, ok: true });
+      const out = await toolFns[step.tool]({ tabId: id, ...step.args });
+      // Each step's own evidence (scrolled:false, inserted, submitted...) is kept: a
+      // bare ok:true would hide a step that ran but did nothing.
+      const { tabId: _tab, ...evidence } = out && typeof out === 'object' ? out : {};
+      results.push({ index: step.index, tool: step.tool, ok: true, result: evidence });
     } catch (err) {
       results.push({ index: step.index, ok: false, code: err?.code ?? 'ERROR', message: String(err?.message ?? err) });
       if (stopOnError) {

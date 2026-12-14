@@ -164,3 +164,49 @@ test('G-Wait: conditions are waited for, and a timeout says what it saw', async 
     selector: first.waitedMs, quick: quick.waitedMs, timedOut: missing.waitedMs, idle: idle.waitedMs,
   }));
 });
+
+test('G-Wait-Idle: an open event stream does not make "idle" unreachable, and the wait is bounded by timeoutMs', async (t) => {
+  // A second server holds an EventSource open for the whole test, like a realtime app.
+  const streams = [];
+  const sse = http.createServer((req, res) => {
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream',
+      'Cache-Control': 'no-store',
+      'Access-Control-Allow-Origin': '*',
+    });
+    res.write('data: hello\n\n');
+    streams.push(res);
+  });
+  await new Promise((resolve) => sse.listen(0, '127.0.0.1', resolve));
+  const ssePort = sse.address().port;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>live</title></head><body>
+<h1>live feed</h1><script>window.openStream = () => new EventSource('http://127.0.0.1:${ssePort}/stream');</script></body></html>`;
+  const server = await startServer(html);
+  const env = await launchWithExtension();
+  t.after(async () => {
+    for (const res of streams) res.destroy();
+    await env.close();
+    await server.close();
+    await new Promise((resolve) => sse.close(resolve));
+  });
+  if (!env.sw) assert.fail(`extension did not load: ${env.extensionLoadError}`);
+  const page = await env.newPage(server.url);
+  const tabId = await env.sw.evaluate(async (origin) => {
+    const tabs = await chrome.tabs.query({});
+    return tabs.find((tb) => (tb.url ?? '').startsWith(origin))?.id ?? null;
+  }, server.origin);
+  await swCall(env.sw, 'grant', server.origin);
+  await swCall(env.sw, 'tabsSelect', tabId);
+  await swCall(env.sw, 'pageSnapshot', { tabId });
+
+  // The stream opens while the wait is watching the network, so it is seen.
+  const started = Date.now();
+  const waiting = swCall(env.sw, 'pageWaitFor', { tabId, kind: 'idle', quietMs: 500, timeoutMs: 5000 });
+  await page.waitForTimeout(300);
+  await page.evaluate(() => window.openStream());
+  const idle = await waiting;
+  const took = Date.now() - started;
+  assert.ok(took < 6500, `the whole wait is bounded by timeoutMs, took ${took} ms`);
+  assert.equal(idle.ok, true, `idle despite the open stream: ${JSON.stringify(idle.matched)}`);
+  assert.ok(idle.matched?.network?.ignoredLongLived >= 1, `the stream is reported: ${JSON.stringify(idle.matched)}`);
+});

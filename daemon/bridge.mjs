@@ -13,10 +13,17 @@
 //                                          extension ◄───┘  {id, tool, args}
 //                                          extension ─────► POST /jobs/:id/result
 //                                          waiting call resolves with the result
-// A job times out after jobTimeoutMs (30 s in production) with code TIMEOUT and is
-// removed; a result that arrives later is accepted with accepted:false and only
-// logged, never delivered to anyone (README §6 principle 3: a call reported as
-// failed must not run late).
+// A job has two deadlines, because "nobody picked it up" and "it is running and
+// slow" call for opposite reactions from the agent:
+//   - delivery: not picked up within jobTimeoutMs -> NOT_DELIVERED. The job is
+//     removed from the queue, so it is guaranteed never to run: retrying is safe.
+//   - execution: counted from delivery, sized to the tool and its arguments
+//     (execBudgetMs) -> RESULT_TIMEOUT with mayHaveRun:true. The action may still
+//     complete in the browser: retrying blindly can do it twice.
+// The extension acknowledges a job when it starts running it (POST /jobs/:id/ack),
+// so a RESULT_TIMEOUT also says whether the job is known to have started.
+// A result that arrives after either deadline is accepted with accepted:false and
+// only logged, never delivered to anyone.
 //
 // Security order matters and is tested:
 //   1. Host must be 127.0.0.1 / localhost, and Origin (when present) must be
@@ -44,6 +51,34 @@ export { getSecret, setSecret } from './pairing.mjs';
 
 export const DEFAULT_PORT = 8899;
 export const JOB_TIMEOUT_MS = 30_000;
+// How long the person has to answer a confirmation in the panel (sw.js requestConfirm).
+export const CONFIRM_WAIT_MS = 30_000;
+// Slack between the extension finishing and the daemon giving up on it.
+export const RESULT_GRACE_MS = 5_000;
+// Tools that may stop and wait for the person to confirm before acting.
+const CONFIRMING_TOOLS = new Set(['page_click', 'page_type', 'page_batch', 'page_dialog', 'page_auth']);
+
+/**
+ * How long a delivered job may run before the daemon stops waiting for it. Sized
+ * from the tool's own time arguments, so a tool the schema allows to run for two
+ * minutes is not cut off at thirty seconds.
+ */
+export function execBudgetMs(tool, args = {}, base = JOB_TIMEOUT_MS) {
+  const n = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
+  let ms = base;
+  if (tool === 'page_wait_for') {
+    // Network idle and the DOM condition each get timeoutMs.
+    ms = Math.max(ms, 2 * n(args.timeoutMs ?? 10_000));
+  } else if (n(args.timeoutMs)) {
+    ms = Math.max(ms, n(args.timeoutMs));
+  }
+  if (tool === 'page_snapshot') ms += n(args.budgetMs);
+  if (tool === 'page_drag' && Array.isArray(args.points)) ms += args.points.length * n(args.stepDelayMs ?? 9);
+  if (tool === 'page_type' && args.perKey && typeof args.text === 'string') ms += args.text.length * 20;
+  if (tool === 'page_batch') ms += base; // its own deadline is up to 30 s, plus one step's overrun
+  if (CONFIRMING_TOOLS.has(tool)) ms += CONFIRM_WAIT_MS;
+  return ms + RESULT_GRACE_MS;
+}
 export const MAX_POLL_MS = 25_000;
 // Large enough for a page_screenshot result (base64 PNG can be tens of MB), small
 // enough that a hostile loopback process cannot exhaust memory with one request.
@@ -157,7 +192,8 @@ function deny(res, status, code, message, extra = {}) {
  *
  * Options worth knowing:
  *   secret                  shared HMAC secret (defaults to pairing.getSecret())
- *   jobTimeoutMs            30 s in production; tests pass a few ms
+ *   jobTimeoutMs            delivery deadline and the base of the execution
+ *                           budget; 30 s in production, tests pass a few ms
  *   pollMaxMs               upper bound on GET /jobs?wait
  *   trustedExtensionOrigins extra Origin values accepted (chrome-extension://<id>)
  *   policy, audit           injectable for tests; default to the real modules
@@ -218,6 +254,33 @@ export async function createBridge({
     job.resolve(outcome);
   }
 
+  /** Hand a job to the extension: from now on the execution deadline applies. */
+  function deliver(job, res, headers) {
+    job.deliveredAt = Date.now();
+    stats.jobsDelivered += 1;
+    clearTimeout(job.timer);
+    job.timer = setTimeout(() => {
+      if (job.settled) return;
+      stats.jobsTimedOut += 1;
+      const ranMs = Date.now() - job.deliveredAt;
+      const started = job.ackedAt ? 'it started running' : 'it was delivered (no start acknowledgement)';
+      logger(`[bridge] job ${job.id} (${job.tool}) gave no result ${ranMs} ms after delivery`);
+      settle(job, {
+        ok: false,
+        code: 'RESULT_TIMEOUT',
+        message:
+          `No result ${ranMs} ms after ${started}. The action may still complete in the browser: ` +
+          'check the page (page_snapshot, tabs_list) before retrying, or it may happen twice.',
+        mayHaveRun: true,
+        started: Boolean(job.ackedAt),
+        jobId: job.id,
+        ms: Date.now() - job.enqueuedAt,
+      });
+    }, job.execMs);
+    job.timer.unref?.();
+    sendJson(res, 200, { job: { id: job.id, tool: job.tool, args: job.args } }, headers);
+  }
+
   function pump() {
     while (queue.length > 0 && pollers.length > 0) {
       const poller = pollers.shift();
@@ -226,10 +289,7 @@ export async function createBridge({
       // A poller whose socket died between enqueue and delivery must not swallow
       // the job; skip it and let the next live poller have it.
       if (poller.res.destroyed || poller.res.writableEnded) continue;
-      const job = queue.shift();
-      job.deliveredAt = Date.now();
-      stats.jobsDelivered += 1;
-      sendJson(poller.res, 200, { job: { id: job.id, tool: job.tool, args: job.args } }, poller.headers);
+      deliver(queue.shift(), poller.res, poller.headers);
     }
   }
 
@@ -238,7 +298,7 @@ export async function createBridge({
    * tests; the extension learns it from GET /jobs.
    * `signal` aborts a job that nobody is waiting for any more (caller went away).
    */
-  function enqueueJob(tool, args = {}, { timeoutMs = jobTimeoutMs, signal } = {}) {
+  function enqueueJob(tool, args = {}, { timeoutMs = jobTimeoutMs, execMs = execBudgetMs(tool, args, jobTimeoutMs), signal } = {}) {
     const id = `j${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
     stats.jobsQueued += 1;
     let resolveJob;
@@ -251,6 +311,8 @@ export async function createBridge({
       args,
       enqueuedAt: Date.now(),
       deliveredAt: null,
+      ackedAt: null,
+      execMs,
       settled: false,
       resolve: resolveJob,
       timer: null,
@@ -261,11 +323,14 @@ export async function createBridge({
       if (job.settled) return;
       stats.jobsTimedOut += 1;
       const ms = Date.now() - job.enqueuedAt;
-      logger(`[bridge] job ${id} (${tool}) timed out after ${ms} ms with no extension poll`);
+      logger(`[bridge] job ${id} (${tool}) not picked up within ${ms} ms`);
       settle(job, {
         ok: false,
-        code: 'TIMEOUT',
-        message: `No extension polled the job within ${timeoutMs} ms.`,
+        code: 'NOT_DELIVERED',
+        message:
+          `The extension did not pick the job up within ${timeoutMs} ms, so it never ran and is safe ` +
+          'to retry. Is Chrome open with the extension connected?',
+        mayHaveRun: false,
         ms,
       });
     }, timeoutMs);
@@ -388,7 +453,13 @@ export async function createBridge({
     return sendJson(
       res,
       200,
-      { ok: false, code: outcome.code, message: outcome.message },
+      {
+        ok: false,
+        code: outcome.code,
+        message: outcome.message,
+        ...(outcome.mayHaveRun !== undefined ? { mayHaveRun: outcome.mayHaveRun } : {}),
+        ...(outcome.jobId ? { jobId: outcome.jobId } : {}),
+      },
       proofHeaders,
     );
   }
@@ -398,11 +469,7 @@ export async function createBridge({
     const wait = Number.isFinite(raw) ? Math.max(0, Math.min(Math.floor(raw), pollMaxMs)) : 0;
 
     const job = queue.shift();
-    if (job) {
-      job.deliveredAt = Date.now();
-      stats.jobsDelivered += 1;
-      return sendJson(res, 200, { job: { id: job.id, tool: job.tool, args: job.args } }, proofHeaders);
-    }
+    if (job) return deliver(job, res, proofHeaders);
     if (wait === 0) return sendEmpty(res, 204, proofHeaders);
 
     const poller = { res, headers: proofHeaders, timer: null, settled: false };
@@ -423,6 +490,16 @@ export async function createBridge({
       if (index >= 0) pollers.splice(index, 1);
     });
     return undefined;
+  }
+
+  /** The extension started running a delivered job. */
+  function handleAck(res, id, proofHeaders) {
+    const job = jobs.get(id);
+    if (!job || !job.deliveredAt) {
+      return sendJson(res, 200, { ok: true, accepted: false, reason: 'unknown-or-expired' }, proofHeaders);
+    }
+    job.ackedAt = Date.now();
+    return sendJson(res, 200, { ok: true, accepted: true, id }, proofHeaders);
   }
 
   async function handleResult(res, id, body, proofHeaders) {
@@ -524,6 +601,10 @@ export async function createBridge({
     if (method === 'POST' && resultMatch) {
       return handleResult(res, resultMatch[1], body, proofHeaders);
     }
+    const ackMatch = /^\/jobs\/([A-Za-z0-9_-]{1,128})\/ack$/.exec(pathname);
+    if (method === 'POST' && ackMatch) {
+      return handleAck(res, ackMatch[1], proofHeaders);
+    }
 
     const knownPath =
       pathname === '/call' ||
@@ -531,7 +612,8 @@ export async function createBridge({
       pathname === '/control/pause' ||
       pathname === '/challenge' ||
       pathname === '/health' ||
-      Boolean(resultMatch);
+      Boolean(resultMatch) ||
+      Boolean(ackMatch);
     if (knownPath) {
       return deny(res, 405, 'METHOD_NOT_ALLOWED', `${method} is not allowed on ${pathname}.`, proofHeaders);
     }
@@ -547,7 +629,9 @@ export async function createBridge({
   });
   // Long-polls are shorter than these defaults, but be explicit: the daemon must
   // never drop a healthy poll because of a generic HTTP timeout.
-  server.requestTimeout = Math.max(jobTimeoutMs, pollMaxMs) + 10_000;
+  // POST /call waits for the whole job, so the bound is the longest execution
+  // budget any tool can have (a two-minute download, plus confirmation).
+  server.requestTimeout = Math.max(jobTimeoutMs + execBudgetMs('page_download', { timeoutMs: 120_000 }, jobTimeoutMs), pollMaxMs) + 10_000;
   server.headersTimeout = 60_000;
   server.keepAliveTimeout = 5_000;
 

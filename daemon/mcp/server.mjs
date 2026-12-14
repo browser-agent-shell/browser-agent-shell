@@ -135,6 +135,8 @@ export function createMcpServer({
   onExit = null,
 } = {}) {
   const state = { initialized: false, shuttingDown: false, closed: false };
+  /** In-flight tools/call requests by JSON-RPC id, so notifications/cancelled can abort them. */
+  const inFlight = new Map();
 
   function send(message) {
     if (state.closed) return;
@@ -162,16 +164,28 @@ export function createMcpServer({
       return fail(id, ERROR.INTERNAL, 'No bridge is attached to this MCP server.');
     }
 
-    const outcome = await bridge.callTool({ tool: name, args });
+    // notifications/cancelled aborts this: a job not yet delivered is dropped and
+    // never runs. One already running cannot be recalled; either way, the spec says
+    // a cancelled request gets no response.
+    const controller = new AbortController();
+    inFlight.set(id, controller);
+    let outcome;
+    try {
+      outcome = await bridge.callTool({ tool: name, args, signal: controller.signal });
+    } finally {
+      inFlight.delete(id);
+    }
+    if (controller.signal.aborted) {
+      logger(`[mcp] ${name} cancelled by the client (${outcome?.code ?? 'ok'})`);
+      return undefined;
+    }
     if (!outcome.ok) {
       logger(`[mcp] ${name} → ${outcome.code}: ${outcome.message}`);
+      const error = { ok: false, code: outcome.code, message: outcome.message };
+      if (outcome.mayHaveRun !== undefined) error.mayHaveRun = outcome.mayHaveRun;
+      if (outcome.jobId) error.jobId = outcome.jobId;
       return reply(id, {
-        content: [
-          {
-            type: 'text',
-            text: JSON.stringify({ ok: false, code: outcome.code, message: outcome.message }),
-          },
-        ],
+        content: [{ type: 'text', text: JSON.stringify(error) }],
         isError: true,
       });
     }
@@ -218,8 +232,13 @@ export function createMcpServer({
         return undefined;
 
       case 'notifications/initialized':
-      case 'notifications/cancelled':
         return undefined;
+
+      case 'notifications/cancelled': {
+        const target = params && typeof params === 'object' ? params.requestId : undefined;
+        inFlight.get(target)?.abort();
+        return undefined;
+      }
 
       case 'ping':
         if (!isNotification) reply(id, {});

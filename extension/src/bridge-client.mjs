@@ -206,6 +206,9 @@ export async function pollOnce() {
   const { status: code, body } = await signedFetch('GET', '/jobs', undefined);
   if (code === 204 || !body?.job) return { job: null };
   const job = body.job;
+  // Tell the daemon the job is starting, so a later RESULT_TIMEOUT can say it ran.
+  // Not awaited: a slow ack must not delay the action.
+  signedFetch('POST', `/jobs/${job.id}/ack`, {}).catch(() => {});
   const outcome = await runJob(job);
   await signedFetch('POST', `/jobs/${job.id}/result`, outcome).catch((err) =>
     push({ step: 'bridge-result-failed', jobId: job.id, message: String(err?.message ?? err) }),

@@ -134,12 +134,20 @@ POST /call ─┴─► validate ─► policy.evaluate ─► enqueue ─┐
                                                         └─► call trả kết quả
 ```
 
-- Timeout job: **30 s** (`jobTimeoutMs`) → `{ ok:false, code:'TIMEOUT' }`, job bị
-  xoá khỏi queue.
+- Job có hai hạn chờ, vì "chưa ai nhận" và "đang chạy mà chậm" đòi hai phản ứng ngược nhau:
+  - **Hạn giao**: chưa được extension nhận trong **30 s** (`jobTimeoutMs`) →
+    `{ ok:false, code:'NOT_DELIVERED', mayHaveRun:false }`. Job bị xoá khỏi queue nên chắc chắn
+    chưa chạy; gọi lại an toàn.
+  - **Hạn chạy**: tính từ lúc giao, theo tool và tham số (`execBudgetMs`: `timeoutMs` của
+    download/auth/wait, `budgetMs` của snapshot, số điểm của drag, cộng 30 s nếu tool có thể chờ
+    người dùng confirm, cộng 5 s biên) → `{ ok:false, code:'RESULT_TIMEOUT', mayHaveRun:true,
+    started, jobId }`. Hành động có thể vẫn hoàn tất trong trình duyệt; agent phải kiểm tra trang
+    trước khi gọi lại.
+- Extension gửi `POST /jobs/:id/ack` khi bắt đầu chạy job; `started` trong `RESULT_TIMEOUT` lấy từ đó.
 - Result đến muộn: nhận `200 { accepted:false }`, chỉ log, **không** chuyển cho ai.
-  Một call đã báo fail thì không được chạy muộn (README §6 nguyên tắc 3).
-- Caller biến mất trước khi job được giao: request close → job bị cancel
-  (`ABORTED`), không chạy. Job **đã giao** thì để extension báo kết quả.
+- Caller biến mất (request close, hoặc MCP `notifications/cancelled`) trước khi job được giao →
+  job bị cancel (`ABORTED`), không chạy. Job **đã giao** thì không gọi lại được; với MCP, request đã
+  huỷ không nhận response.
 - Kết quả extension trả (`ok:false, code`) được chuyển nguyên văn — daemon không
   đổi `TAB_NOT_OWNED`, `SENSITIVE_FIELD`, `PAUSED`… thành lỗi khác.
 
@@ -242,7 +250,7 @@ npm test     # node --test tests/unit/*.test.mjs
 - `tests/unit/pairing.test.mjs` — nonce một lần, replay/bad hmac/stale ts → 403,
   proof verify được, challenge song song khác nhau, 403 không lộ nonce/proof.
 - `tests/unit/bridge.test.mjs` — gate origin trước credential (và không tiêu
-  nonce), job tới long-poll, result resolve call, TIMEOUT + late result bị bỏ,
+  nonce), job tới long-poll, result resolve call, NOT_DELIVERED/RESULT_TIMEOUT + late result bị bỏ,
   audit không chứa text, policy pause/privileged, MCP stdio end-to-end.
 - `tests/unit/tools-schema.test.mjs` — đúng 13 tool, tên khớp phase, `page_click`
   oneOf, không `mode`, schema serialize được.

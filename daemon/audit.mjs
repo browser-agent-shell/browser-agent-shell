@@ -52,7 +52,7 @@ export function argsHash(args) {
 /** Map an error/refusal code to one of OUTCOMES. */
 export function outcomeForCode(code) {
   if (!code) return 'error';
-  if (code === 'TIMEOUT') return 'timeout';
+  if (code === 'TIMEOUT' || code === 'RESULT_TIMEOUT' || code === 'NOT_DELIVERED') return 'timeout';
   if (code === 'LEASE_LOST' || code === 'ABORTED' || code === 'SHUTDOWN') return 'aborted';
   if (REFUSAL_CODES.has(code)) return 'refused';
   return 'error';

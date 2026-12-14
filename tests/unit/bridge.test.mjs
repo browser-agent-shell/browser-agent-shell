@@ -9,7 +9,7 @@ import path from 'node:path';
 import { after, before, beforeEach, test } from 'node:test';
 
 import { isAllowedOrigin } from '../../daemon/bridge.mjs';
-import { createBridge } from '../../daemon/bridge.mjs';
+import { createBridge, execBudgetMs } from '../../daemon/bridge.mjs';
 import * as audit from '../../daemon/audit.mjs';
 import * as pairing from '../../daemon/pairing.mjs';
 import * as policy from '../../daemon/policy.mjs';
@@ -214,14 +214,16 @@ test('an extension refusal passes through with its code unchanged', async () => 
   assert.deepEqual(res.json, { ok: false, code: 'TAB_NOT_OWNED', message: 'Tab 7 is not owned by the agent.' });
 });
 
-test('a job times out with TIMEOUT and a late result is ignored, never delivered', async () => {
+test('a job nobody picks up is NOT_DELIVERED, safe to retry, and a late result is ignored', async () => {
   const quickCall = await call(quick.url, 'tabs_list');
   assert.equal(quickCall.json.ok, false);
-  assert.equal(quickCall.json.code, 'TIMEOUT');
+  assert.equal(quickCall.json.code, 'NOT_DELIVERED');
+  assert.equal(quickCall.json.mayHaveRun, false);
+  assert.doesNotMatch(quickCall.json.message, /may still complete/);
 
   const { id, promise } = quick.enqueueJob('tabs_list', {});
   const timedOut = await promise;
-  assert.equal(timedOut.code, 'TIMEOUT');
+  assert.equal(timedOut.code, 'NOT_DELIVERED');
 
   const late = await postResult(quick.url, id, { ok: true, result: { tabs: ['too late'] } });
   assert.equal(late.status, 200);
@@ -230,6 +232,66 @@ test('a job times out with TIMEOUT and a late result is ignored, never delivered
 
   const afterTimeout = await poll(quick.url, 0);
   assert.equal(afterTimeout.status, 204, 'a timed-out job is removed, not delivered later');
+});
+
+test('a delivered job runs on its own budget, not the delivery deadline', async () => {
+  // Delivery deadline 40 ms; the job is delivered at once and runs for 200 ms.
+  const { id, promise } = quick.enqueueJob('page_download', { timeoutMs: 60000 }, { execMs: 2000 });
+  const delivery = await poll(quick.url, 0);
+  assert.equal(delivery.json.job.id, id);
+  await new Promise((r) => setTimeout(r, 200));
+  await postResult(quick.url, id, { ok: true, result: { saved: true } });
+  const outcome = await promise;
+  assert.equal(outcome.ok, true, `expected the result, got ${JSON.stringify(outcome)}`);
+});
+
+test('a delivered job that never answers is RESULT_TIMEOUT with mayHaveRun, not "not polled"', async () => {
+  const { id, promise } = quick.enqueueJob('page_click', { ref: 'e1' }, { execMs: 120 });
+  const delivery = await poll(quick.url, 0);
+  assert.equal(delivery.json.job.id, id);
+  const pathname = `/jobs/${id}/ack`;
+  const ack = await request(quick.url, pathname, {
+    method: 'POST',
+    headers: await signHeaders(quick.url, pathname, { method: 'POST', body: '{}' }),
+    body: '{}',
+  });
+  assert.equal(ack.json.accepted, true);
+  const outcome = await promise;
+  assert.equal(outcome.code, 'RESULT_TIMEOUT');
+  assert.equal(outcome.mayHaveRun, true);
+  assert.equal(outcome.started, true, 'the ack is reflected');
+  assert.equal(outcome.jobId, id);
+  assert.doesNotMatch(outcome.message, /polled/);
+  assert.match(outcome.message, /may still complete/);
+});
+
+test('a job queued behind a slow one is not charged for the wait', async () => {
+  const slowBridge = await createBridge({ secret: SECRET, port: 0, jobTimeoutMs: 300, pollMaxMs: 150 });
+  try {
+    const first = slowBridge.enqueueJob('page_click', { ref: 'e1' }, { execMs: 5000 });
+    const firstDelivery = await poll(slowBridge.url, 0);
+    // The extension is busy with the first job for 250 ms; the second waits in the queue.
+    const second = slowBridge.enqueueJob('tabs_list', {}, { execMs: 5000 });
+    await new Promise((r) => setTimeout(r, 250));
+    await postResult(slowBridge.url, firstDelivery.json.job.id, { ok: true, result: {} });
+    const secondDelivery = await poll(slowBridge.url, 0);
+    assert.equal(secondDelivery.json.job.id, second.id);
+    await new Promise((r) => setTimeout(r, 200)); // past the 300 ms delivery deadline since enqueue
+    await postResult(slowBridge.url, second.id, { ok: true, result: { tabs: [] } });
+    assert.equal((await first.promise).ok, true);
+    assert.equal((await second.promise).ok, true, 'running time after delivery is not a delivery timeout');
+  } finally {
+    await slowBridge.close();
+  }
+});
+
+test('execBudgetMs follows the tool arguments the schema allows', () => {
+  assert.ok(execBudgetMs('page_download', { timeoutMs: 120000 }) >= 120000);
+  assert.ok(execBudgetMs('page_auth', { timeoutMs: 60000 }) >= 60000 + 30000, 'auth may also wait for a confirmation');
+  assert.ok(execBudgetMs('page_wait_for', { timeoutMs: 30000 }) >= 60000);
+  assert.ok(execBudgetMs('page_click', {}) > 30000 + 30000, 'a click may wait 30 s for the person to confirm');
+  assert.ok(execBudgetMs('page_drag', { points: new Array(2000).fill({ x: 0, y: 0 }), stepDelayMs: 1000 }) >= 2_000_000);
+  assert.ok(execBudgetMs('tabs_list', {}) < 40000);
 });
 
 // ── audit ───────────────────────────────────────────────────────────────────
@@ -246,7 +308,7 @@ test('the audit log never contains typed text, only a hash', async () => {
   const secretText = 'CORRECT-HORSE-BATTERY-9';
   const outcome = await quick.callTool({ tool: 'page_type', args: { tabId: 4, ref: 'e3', text: secretText } });
   assert.equal(outcome.ok, false);
-  assert.equal(outcome.code, 'TIMEOUT');
+  assert.equal(outcome.code, 'NOT_DELIVERED');
 
   await audit.record({ tool: 'tabs_list', args: {}, outcome: 'ok', ms: 1 });
 
@@ -260,7 +322,7 @@ test('the audit log never contains typed text, only a hash', async () => {
   assert.ok(pageType, 'the page_type call was audited');
   assert.match(pageType.argsHash, /^[0-9a-f]{16}$/);
   assert.equal(pageType.outcome, 'timeout');
-  assert.equal(pageType.code, 'TIMEOUT');
+  assert.equal(pageType.code, 'NOT_DELIVERED');
   for (const entry of entries) {
     for (const key of Object.keys(entry)) {
       assert.ok(['at', 'tool', 'argsHash', 'outcome', 'code', 'ms'].includes(key), `unexpected audit field ${key}`);
@@ -449,4 +511,36 @@ test('MCP reports a failed tool call with isError and the original code', async 
   const payload = JSON.parse(response.result.content[0].text);
   assert.equal(payload.code, 'TAB_NOT_OWNED');
   assert.match(payload.message, /not owned/);
+});
+
+test('MCP notifications/cancelled drops a queued job: it never reaches the extension, and no response is sent', async () => {
+  const sink = makeSink();
+  const mcp = createMcpServer({ bridge: quick, version: quick.version, output: sink, logger: () => {} });
+  const handled = mcp.handleLine(
+    JSON.stringify({ jsonrpc: '2.0', id: 'c1', method: 'tools/call', params: { name: 'tabs_list', arguments: {} } }),
+  );
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'c1' } }));
+  await handled;
+  const delivery = await poll(quick.url, 0);
+  assert.equal(delivery.status, 204, 'the cancelled job was removed from the queue');
+  assert.equal(sink.length, 0, 'a cancelled request gets no response');
+});
+
+test('MCP over an attached bridge whose daemon is gone: a tool error with a code, not -32603', async () => {
+  const { createAttachedBridge } = await import('../../daemon/attach.mjs');
+  const dead = await createBridge({ secret: SECRET, port: 0 });
+  const port = dead.port;
+  await dead.close();
+  const attached = createAttachedBridge({ port, secret: SECRET });
+  const sink = makeSink();
+  const mcp = createMcpServer({ bridge: attached, version: '0', output: sink, logger: () => {} });
+  await mcp.handleLine(
+    JSON.stringify({ jsonrpc: '2.0', id: 'd1', method: 'tools/call', params: { name: 'tabs_list', arguments: {} } }),
+  );
+  const response = await sink.next();
+  assert.equal(response.error, undefined, `expected a tool result, got ${JSON.stringify(response.error)}`);
+  assert.equal(response.result.isError, true);
+  const payload = JSON.parse(response.result.content[0].text);
+  assert.equal(payload.code, 'BRIDGE_UNREACHABLE');
+  assert.equal(payload.mayHaveRun, false);
 });

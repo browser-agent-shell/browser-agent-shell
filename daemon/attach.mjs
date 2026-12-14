@@ -37,11 +37,15 @@ function signaturePayload({ nonce, ts, method, path, bodyHash }) {
  * MCP server included, cannot tell the difference, which is what makes it possible to
  * drop in without a second code path in the protocol layer.
  */
-export function createAttachedBridge({ port, host = '127.0.0.1', secret, version = null, timeoutMs = 120000 } = {}) {
+// Longer than the longest execution budget the daemon gives any tool (a two-minute
+// download plus a confirmation), so the daemon's own RESULT_TIMEOUT always wins.
+export const ATTACH_CALL_TIMEOUT_MS = 300_000;
+
+export function createAttachedBridge({ port, host = '127.0.0.1', secret, version = null, timeoutMs = ATTACH_CALL_TIMEOUT_MS } = {}) {
   if (!secret) throw new Error('createAttachedBridge needs the daemon secret');
   const base = `http://${host}:${port}`;
 
-  async function signedFetch(method, pathname, body) {
+  async function signedFetch(method, pathname, body, { signal, stage = {} } = {}) {
     const challenge = await fetch(`${base}/challenge`, { signal: AbortSignal.timeout(10000) });
     if (!challenge.ok) throw new Error(`challenge failed: HTTP ${challenge.status}`);
     const { nonce } = await challenge.json();
@@ -61,8 +65,9 @@ export function createAttachedBridge({ port, host = '127.0.0.1', secret, version
         'x-cas-hmac': hmac,
       },
       body: method === 'GET' ? undefined : raw,
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
+    stage.sent = true;
     const parsed = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error(`${pathname} failed: HTTP ${res.status} ${parsed?.message ?? ''}`.trim());
@@ -72,13 +77,45 @@ export function createAttachedBridge({ port, host = '127.0.0.1', secret, version
 
   return {
     /** Same contract as the local bridge's callTool. */
-    async callTool({ tool, args = {} } = {}) {
-      const answer = await signedFetch('POST', '/call', { tool, args });
+    async callTool({ tool, args = {}, signal } = {}) {
+      // Network failures become tool errors with a code, never a thrown exception:
+      // the MCP layer would otherwise report them as a bare -32603.
+      const stage = { sent: false };
+      let answer;
+      try {
+        stage.sent = false;
+        answer = await signedFetch('POST', '/call', { tool, args }, { signal, stage });
+      } catch (err) {
+        if (signal?.aborted) {
+          return { ok: false, code: 'ABORTED', message: 'The call was cancelled.' };
+        }
+        if (err?.name === 'TimeoutError') {
+          return {
+            ok: false,
+            code: 'RESULT_TIMEOUT',
+            message: `The daemon gave no answer within ${timeoutMs} ms. The action may still complete in the browser: check the page before retrying.`,
+            mayHaveRun: true,
+          };
+        }
+        return {
+          ok: false,
+          code: 'BRIDGE_UNREACHABLE',
+          message: `Could not reach the daemon at ${base}: ${err?.message ?? err}`,
+          // A failure before the request left this process cannot have run anything.
+          mayHaveRun: stage.sent,
+        };
+      }
       if (!answer || typeof answer !== 'object') {
         return { ok: false, code: 'BAD_RESPONSE', message: 'the daemon returned no body' };
       }
       if (answer.ok === false) {
-        return { ok: false, code: answer.code ?? 'ERROR', message: answer.message ?? 'the daemon refused' };
+        return {
+          ok: false,
+          code: answer.code ?? 'ERROR',
+          message: answer.message ?? 'the daemon refused',
+          ...(answer.mayHaveRun !== undefined ? { mayHaveRun: answer.mayHaveRun } : {}),
+          ...(answer.jobId ? { jobId: answer.jobId } : {}),
+        };
       }
       return { ok: true, result: answer.result };
     },
