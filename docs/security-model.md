@@ -39,7 +39,9 @@ equal privileges, or a physical attacker.
 | Held-input guard | A press or key the agent leaves down is released by the next action and logged as `orphan-press` | `extension/src/sw.js`, `tests/e2e/pointer.spec.mjs` |
 | Untrusted-text envelope | Page text is data, never instructions | `shared/envelope.mjs`, `tests/unit/envelope.test.mjs` |
 | Bridge pairing | Loopback only, single-use nonce, HMAC both ways | `daemon/pairing.mjs`, `daemon/bridge.mjs`, `tests/unit/pairing.test.mjs` |
-| Audit | Every action logged, refusals included, no typed text | `daemon/audit.mjs` |
+| Audit | Every action logged, refusals included (MCP-level too), no typed text; args as a keyed hash, per-install key | `daemon/audit.mjs` |
+| Several agents | Each MCP client has an id; a tab one client opened cannot be closed or regrouped by another | `daemon/mcp/server.mjs`, `extension/src/tabs.js` |
+| Attach | A client checks the daemon's proof of the secret before sending a signed call | `daemon/attach.mjs` |
 
 ## The <all_urls> limitation — stated, not hidden
 

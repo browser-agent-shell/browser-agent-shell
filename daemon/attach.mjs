@@ -39,9 +39,15 @@ function signaturePayload({ nonce, ts, method, path, bodyHash }) {
  */
 // Longer than the longest execution budget the daemon gives any tool (a two-minute
 // download plus a confirmation), so the daemon's own RESULT_TIMEOUT always wins.
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a), 'utf8');
+  const right = Buffer.from(String(b), 'utf8');
+  return left.length === right.length && crypto.timingSafeEqual(left, right);
+}
+
 export const ATTACH_CALL_TIMEOUT_MS = 300_000;
 
-export function createAttachedBridge({ port, host = '127.0.0.1', secret, version = null, timeoutMs = ATTACH_CALL_TIMEOUT_MS } = {}) {
+export function createAttachedBridge({ port, host = '127.0.0.1', secret, version = null, timeoutMs = ATTACH_CALL_TIMEOUT_MS, clientId = null } = {}) {
   if (!secret) throw new Error('createAttachedBridge needs the daemon secret');
   const base = `http://${host}:${port}`;
 
@@ -50,6 +56,21 @@ export function createAttachedBridge({ port, host = '127.0.0.1', secret, version
     if (!challenge.ok) throw new Error(`challenge failed: HTTP ${challenge.status}`);
     const { nonce } = await challenge.json();
     if (!nonce) throw new Error('challenge returned no nonce');
+    // The daemon proves it holds the secret before anything signed leaves this
+    // process: a process squatting on the port would otherwise receive the call,
+    // page_auth's password included.
+    const claimed = challenge.headers.get('x-cas-challenge-proof') ?? '';
+    if (!safeEqual(claimed, hmacHex(secret, `${nonce}.challenge`))) {
+      throw Object.assign(
+        new Error(
+          claimed
+            ? `the process at ${base} could not prove it is the daemon`
+            : `the daemon at ${base} sent no proof: it is either not this daemon or one started by a version ` +
+                'before 0.1.0. Stop that daemon process and start the agent again',
+        ),
+        { code: 'BAD_PROOF' },
+      );
+    }
 
     const raw = body === undefined ? '' : JSON.stringify(body);
     const ts = Date.now();
@@ -68,6 +89,10 @@ export function createAttachedBridge({ port, host = '127.0.0.1', secret, version
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
     });
     stage.sent = true;
+    // And the answer is the daemon's, not something injected in between.
+    if (!safeEqual(res.headers.get('x-cas-proof') ?? '', hmacHex(secret, `${nonce}.ok`))) {
+      throw Object.assign(new Error('the answer carried no valid proof'), { code: 'BAD_PROOF', afterSend: true });
+    }
     const parsed = await res.json().catch(() => null);
     if (!res.ok) {
       throw new Error(`${pathname} failed: HTTP ${res.status} ${parsed?.message ?? ''}`.trim());
@@ -77,15 +102,23 @@ export function createAttachedBridge({ port, host = '127.0.0.1', secret, version
 
   return {
     /** Same contract as the local bridge's callTool. */
-    async callTool({ tool, args = {}, signal } = {}) {
+    async callTool({ tool, args = {}, signal, clientId: callerId = null } = {}) {
       // Network failures become tool errors with a code, never a thrown exception:
       // the MCP layer would otherwise report them as a bare -32603.
       const stage = { sent: false };
       let answer;
       try {
         stage.sent = false;
-        answer = await signedFetch('POST', '/call', { tool, args }, { signal, stage });
+        answer = await signedFetch('POST', '/call', { tool, args, ...(callerId ?? clientId ? { clientId: callerId ?? clientId } : {}) }, { signal, stage });
       } catch (err) {
+        if (err?.code === 'BAD_PROOF') {
+          return {
+            ok: false,
+            code: 'BAD_PROOF',
+            message: `${err.message}; nothing was sent${err.afterSend ? ' that can be trusted to have run' : ''}.`,
+            mayHaveRun: Boolean(err.afterSend),
+          };
+        }
         if (signal?.aborted) {
           return { ok: false, code: 'ABORTED', message: 'The call was cancelled.' };
         }

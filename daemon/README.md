@@ -63,7 +63,10 @@ Token nằm trong browser thì đọc được và dùng được mãi. Nonce th
 daemon phát, dùng một lần, hết hạn. Kẻ chiếm được cổng lúc không có session
 không học được gì dùng lại được (README §4.3).
 
-1. `GET /challenge` → `{ nonce, expiresInMs }` (`expiresInMs` = 60 000).
+1. `GET /challenge` → `{ nonce, expiresInMs }` (`expiresInMs` = 60 000), kèm header
+   `x-cas-challenge-proof: HMAC-SHA256(secret, `${nonce}.challenge`)`. Client attach
+   kiểm header này **trước** khi gửi body đã ký; sai thì `BAD_PROOF` và không gửi gì
+   (body có thể chứa password của `page_auth`).
 2. Mọi request sau đó mang ba header:
 
    ```
@@ -79,6 +82,8 @@ không học được gì dùng lại được (README §4.3).
    - `ts` phải lệch ≤ **±5000 ms** so với đồng hồ daemon.
 3. Nonce bị **xoá ngay lần đầu được trình ra**, kể cả khi chữ ký sai — thử lại
    với cùng nonce là 403. Nonce chưa dùng hết hạn sau 60 s; tối đa 256 nonce mở.
+   Đầy thì `/challenge` trả **429** `TOO_MANY_CHALLENGES`, không đẩy nonce cũ ra.
+   Header và nonce được kiểm **trước** khi đọc body; body của `/call` tối đa 1 MiB.
 4. Response thành công mang `x-cas-proof: HMAC-SHA256(secret, `${nonce}.ok`)` hex.
    Client **phải** verify proof trước khi tin body.
 
@@ -114,7 +119,7 @@ Request bị chặn ở gate này **không tiêu** nonce (test
 | `GET /health` | không | `{ ok:true, startedAt, version }` |
 | `GET /challenge` | không | `{ nonce, expiresInMs }` |
 | `POST /call` | HMAC | `{ ok:true, result }` hoặc `{ ok:false, code, message }` |
-| `GET /jobs?wait=20000` | HMAC | `{ job:{ id, tool, args } }` hoặc `204` |
+| `GET /jobs?wait=20000` | HMAC | `{ job:{ id, tool, args, clientId } }` hoặc `204` |
 | `POST /jobs/:id/result` | HMAC | `{ ok:true, accepted:true\|false }` |
 
 Body tối đa 32 MiB mỗi request (một screenshot base64 vừa; quá thì `413 BODY_TOO_LARGE`).
@@ -174,18 +179,32 @@ JSONL tại `CAS_AUDIT_PATH` hoặc `~/.browser-agent-shell/audit.jsonl`:
 ```
 
 - `outcome`: `ok | refused | aborted | error | timeout`.
-- `argsHash` = sha256 của JSON canonical (key sắp xếp, mọi cấp), cắt 16 hex.
+- `argsHash` = HMAC-SHA256 với khoá riêng mỗi lần cài (`audit-key`, 0600, cạnh file
+  log) của JSON canonical (key sắp xếp, mọi cấp), cắt 16 hex. `text`, `password`,
+  `promptText`, `username` bị bỏ khỏi phần được băm.
+- Có thêm `tabId`, `clientId` (client MCP gửi call), `jobId` khi có.
+- Từ chối ở tầng MCP (sai schema) cũng được ghi.
+- Xoay vòng khi file vượt 5 MB, giữ 3 file cũ (`audit.jsonl.1` … `.3`).
 - **Không bao giờ** ghi: text đã gõ, giá trị field, page text, screenshot, secret.
   Chỉ các field trên được ghi; `record()` bỏ mọi field lạ.
 - Ghi lỗi (đĩa đầy…) chỉ log ra stderr, không làm hỏng call.
 
 ## MCP
 
-- stdio, JSON-RPC 2.0 newline-delimited; `protocolVersion` `"2025-06-18"`,
-  `serverInfo.name` `"browser-agent-shell"`.
+- stdio, JSON-RPC 2.0 newline-delimited; thương lượng `protocolVersion`: nhận
+  `2025-11-25`, `2025-06-18`, `2024-11-05` và trả đúng phiên bản client xin, phiên bản lạ
+  nhận bản mới nhất. `serverInfo.name` `"browser-agent-shell"`.
+- Request trước `initialize` (trừ `ping`) bị từ chối.
+- Mỗi process MCP có một `clientId`. Tab do client nào mở thì chỉ client đó đóng,
+  đổi group, zoom hay resize được.
+- Process MCP không giữ bridge: nó attach vào daemon nền (`--serve`), tự khởi động
+  daemon đó nếu chưa chạy. Một client thoát không làm mất call của client khác. Khi
+  đặt `AGENT_SHELL_PORT` (test, instance thứ hai) process giữ bridge như cũ, trừ khi
+  có `CAS_SHARED_DAEMON=1`.
 - Hỗ trợ `initialize`, `notifications/initialized`, `tools/list`, `tools/call`,
   `ping`, `shutdown`, `exit`; method lạ → `-32601`.
-- `tools/call` sai schema / tool lạ → `-32602`, message **nêu tên tool**.
+- `tools/call` tool lạ → `-32602`, message **nêu tên tool**. Sai schema: `-32602` với
+  phiên bản cũ; từ `2025-11-25` là kết quả `isError:true` code `BAD_ARGS` để model tự sửa.
 - Tool chạy xong: `content: [{ type:'text', text: JSON.stringify(result) }]`.
   Refused/failed: kèm `isError:true` và body `{ ok:false, code, message }`.
 - `page_snapshot`: mọi text từ trang (title, tên element) nằm trong

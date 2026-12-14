@@ -166,7 +166,9 @@ export function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = () => Date.no
       do {
         nonce = crypto.randomBytes(16).toString('hex');
       } while (open.has(nonce));
-      while (open.size >= maxOpen) open.delete(open.keys().next().value);
+      // Full means refuse, never evict: evicting let a flood of challenges push out
+      // the nonce a real client had just been given.
+      if (open.size >= maxOpen) return null;
       open.set(nonce, now());
       return { nonce, expiresInMs: ttlMs };
     },
@@ -201,6 +203,11 @@ export function createChallengeStore({ ttlMs = NONCE_TTL_MS, now = () => Date.no
     },
     size() {
       return open.size;
+    },
+    /** True while a nonce is open and unexpired; does not consume it. */
+    has(nonce) {
+      const issuedAt = open.get(nonce);
+      return issuedAt !== undefined && now() - issuedAt < ttlMs;
     },
   };
 }

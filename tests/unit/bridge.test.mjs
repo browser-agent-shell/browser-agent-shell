@@ -325,7 +325,10 @@ test('the audit log never contains typed text, only a hash', async () => {
   assert.equal(pageType.code, 'NOT_DELIVERED');
   for (const entry of entries) {
     for (const key of Object.keys(entry)) {
-      assert.ok(['at', 'tool', 'argsHash', 'outcome', 'code', 'ms'].includes(key), `unexpected audit field ${key}`);
+      assert.ok(
+        ['at', 'tool', 'argsHash', 'outcome', 'code', 'ms', 'tabId', 'clientId', 'jobId'].includes(key),
+        `unexpected audit field ${key}`,
+      );
     }
   }
 });
@@ -416,7 +419,7 @@ test('MCP: initialize, tools/list, ping, and -32601 for an unknown method', asyn
   await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }));
   const init = await sink.next();
   assert.equal(init.id, 1);
-  assert.equal(init.result.protocolVersion, '2025-06-18');
+  assert.equal(init.result.protocolVersion, '2025-11-25');
   assert.ok(init.result.capabilities.tools);
   assert.equal(init.result.serverInfo.name, 'browser-agent-shell');
 
@@ -444,6 +447,8 @@ test('MCP: initialize, tools/list, ping, and -32601 for an unknown method', asyn
 test('MCP tools/call validates schema and rejects unknown tools with -32602 naming them', async () => {
   const sink = makeSink();
   const mcp = createMcpServer({ bridge, version: bridge.version, output: sink, logger: () => {} });
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+  await sink.next();
 
   await mcp.handleLine(
     JSON.stringify({ jsonrpc: '2.0', id: 'a', method: 'tools/call', params: { name: 'warp_tab', arguments: {} } }),
@@ -468,6 +473,8 @@ test('MCP tools/call validates schema and rejects unknown tools with -32602 nami
 test('MCP tools/call round-trips a job and wraps page text as untrusted', async () => {
   const sink = makeSink();
   const mcp = createMcpServer({ bridge, version: bridge.version, output: sink, logger: () => {} });
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+  await sink.next();
 
   const line = JSON.stringify({
     jsonrpc: '2.0',
@@ -513,6 +520,8 @@ test('MCP tools/call round-trips a job and wraps page text as untrusted', async 
 test('MCP reports a failed tool call with isError and the original code', async () => {
   const sink = makeSink();
   const mcp = createMcpServer({ bridge, version: bridge.version, output: sink, logger: () => {} });
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+  await sink.next();
 
   const handled = mcp.handleLine(
     JSON.stringify({
@@ -541,6 +550,8 @@ test('MCP reports a failed tool call with isError and the original code', async 
 test('MCP notifications/cancelled drops a queued job: it never reaches the extension, and no response is sent', async () => {
   const sink = makeSink();
   const mcp = createMcpServer({ bridge: quick, version: quick.version, output: sink, logger: () => {} });
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+  await sink.next();
   const handled = mcp.handleLine(
     JSON.stringify({ jsonrpc: '2.0', id: 'c1', method: 'tools/call', params: { name: 'tabs_list', arguments: {} } }),
   );
@@ -559,6 +570,8 @@ test('MCP over an attached bridge whose daemon is gone: a tool error with a code
   const attached = createAttachedBridge({ port, secret: SECRET });
   const sink = makeSink();
   const mcp = createMcpServer({ bridge: attached, version: '0', output: sink, logger: () => {} });
+  await mcp.handleLine(JSON.stringify({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18' } }));
+  await sink.next();
   await mcp.handleLine(
     JSON.stringify({ jsonrpc: '2.0', id: 'd1', method: 'tools/call', params: { name: 'tabs_list', arguments: {} } }),
   );

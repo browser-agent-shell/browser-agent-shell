@@ -2,14 +2,19 @@
 //
 // What must never appear here: typed text, field values, page text, screenshot
 // data, the bridge secret. The log answers "what did the agent do, when, and how
-// did it end" — not "what did the user type". Args are therefore reduced to a
-// sha256 over a canonical (sorted-key) JSON string, truncated to 16 hex chars:
+// did it end" — not "what did the user type". Args are therefore reduced to an
+// HMAC over a canonical (sorted-key) JSON string, truncated to 16 hex chars:
 // enough to correlate two calls with identical arguments, not enough to recover
-// them.
+// them. The key is per install (audit-key next to the log): a bare sha256 let anyone
+// holding the log test guesses ("is the PIN 1234?") offline. Typed text, passwords
+// and prompt answers are left out of the hash entirely.
+//
+// The log rotates at 5 MB, keeping three old files.
 //
 // Path: CAS_AUDIT_PATH, else ~/.browser-agent-shell/audit.jsonl.
 
 import crypto from 'node:crypto';
+import fsSync from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -44,9 +49,52 @@ export function canonicalJson(value) {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`;
 }
 
-/** sha256(canonical args), first 16 hex chars. */
+/** Fields whose values are the person's words, not the agent's choices: never hashed. */
+const UNHASHED = new Set(['text', 'password', 'promptText', 'username']);
+
+function withoutTyped(value) {
+  if (Array.isArray(value)) return value.map(withoutTyped);
+  if (value === null || typeof value !== 'object') return value;
+  const out = {};
+  for (const [key, inner] of Object.entries(value)) {
+    if (!UNHASHED.has(key)) out[key] = withoutTyped(inner);
+  }
+  return out;
+}
+
+let cachedKey = null;
+/** The per-install audit key, made on first use (0600, next to the log). */
+export function auditKey() {
+  const file = path.join(path.dirname(auditPath()), 'audit-key');
+  if (cachedKey?.file === file) return cachedKey.key;
+  let key = null;
+  try {
+    key = fsSync.readFileSync(file, 'utf8').trim();
+  } catch {
+    /* first use */
+  }
+  if (!key || key.length < 32) {
+    key = crypto.randomBytes(32).toString('hex');
+    fsSync.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fsSync.writeFileSync(file, `${key}\n`, { mode: 0o600 });
+  }
+  cachedKey = { file, key };
+  return key;
+}
+
+/** HMAC(audit key, canonical args without typed text), first 16 hex chars. */
 export function argsHash(args) {
-  return crypto.createHash('sha256').update(canonicalJson(args ?? {})).digest('hex').slice(0, 16);
+  return crypto.createHmac('sha256', auditKey()).update(canonicalJson(withoutTyped(args ?? {}))).digest('hex').slice(0, 16);
+}
+
+export const ROTATE_BYTES = 5 * 1024 * 1024;
+const KEEP_FILES = 3;
+
+async function rotateIfLarge(file) {
+  const size = await fs.stat(file).then((s) => s.size, () => 0);
+  if (size < ROTATE_BYTES) return;
+  for (let i = KEEP_FILES - 1; i >= 1; i--) await fs.rename(`${file}.${i}`, `${file}.${i + 1}`).catch(() => {});
+  await fs.rename(file, `${file}.1`).catch(() => {});
 }
 
 /** Map an error/refusal code to one of OUTCOMES. */
@@ -65,17 +113,21 @@ let writing = Promise.resolve();
  * Append one audit line. Only whitelisted fields are written; anything else in
  * `entry` is ignored, so a caller cannot accidentally leak page text.
  */
-export function record({ tool, args, outcome, code, ms, at = Date.now() } = {}) {
+export function record({ tool, args, outcome, code, ms, at = Date.now(), clientId, jobId } = {}) {
   if (typeof tool !== 'string' || tool.length === 0) throw new TypeError('audit.record needs a tool name');
   if (!OUTCOMES.includes(outcome)) throw new TypeError(`audit.record outcome must be one of ${OUTCOMES.join(', ')}`);
   const entry = { at, tool, argsHash: argsHash(args), outcome, ms: Math.max(0, Math.round(Number(ms) || 0)) };
   if (code) entry.code = String(code);
+  if (Number.isInteger(args?.tabId)) entry.tabId = args.tabId;
+  if (clientId) entry.clientId = String(clientId).slice(0, 64);
+  if (jobId) entry.jobId = String(jobId).slice(0, 64);
   const line = `${JSON.stringify(entry)}\n`;
   const file = auditPath();
   writing = writing
     .catch(() => {})
     .then(async () => {
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      await rotateIfLarge(file);
       await fs.appendFile(file, line, { encoding: 'utf8', mode: 0o600 });
     });
   return writing.then(() => entry);

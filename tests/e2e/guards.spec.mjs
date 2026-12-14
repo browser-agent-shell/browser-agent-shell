@@ -154,3 +154,14 @@ test('G-Guards 7: the target the panel shows follows the tab into a group', asyn
   assert.equal(target.groupTitle, 'Research');
   assert.equal(target.agentGroup, false, 'and that the group is the person’s');
 });
+
+test('G-Guards 8: a tab one MCP client opened cannot be closed by another', async (t) => {
+  const fx = await setup(t);
+  const asClient = (clientId, fn, args) =>
+    fx.sw.evaluate(({ clientId, fn, args }) => globalThis.__agentShell.debug.asClient(clientId, fn, args), { clientId, fn, args });
+  const created = await asClient('client-a', 'tabsCreate', { url: `${fx.origin}/?a=1` });
+  const err = await rejects(asClient('client-b', 'tabsClose', { tabId: created.tabId }));
+  assert.match(err ?? 'ran', /TAB_NOT_OWNED/);
+  const closed = await asClient('client-a', 'tabsClose', { tabId: created.tabId });
+  assert.ok(closed, 'the client that opened it can close it');
+});

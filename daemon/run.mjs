@@ -3,6 +3,9 @@
 // `npm run daemon` runs daemon/mcp/server.mjs, which imports startDaemon from
 // here, so both entry points wire the pieces the same way.
 
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -43,6 +46,37 @@ async function loadStdio() {
 }
 
 /**
+ * Start the background daemon (`--serve`) and wait for its session file.
+ *
+ * An MCP client's process used to own the bridge whenever it started first. When
+ * that client exited, the bridge went with it, and every other client attached to
+ * it lost its calls mid-flight. The bridge now always lives in a daemon of its own;
+ * a client process only attaches. Same launch the native host uses.
+ */
+async function startServeDaemon({ logger, waitMs = 8000 } = {}) {
+  const entry = path.join(ROOT, 'daemon', 'mcp', 'server.mjs');
+  if (!fs.existsSync(entry)) return null;
+  try {
+    const child = spawn(process.execPath, [entry, '--serve'], {
+      detached: true,
+      stdio: 'ignore',
+      env: { ...process.env, CAS_DAEMON_DETACHED: '1' },
+    });
+    child.unref();
+  } catch (err) {
+    logger(`[cas-daemon] could not start the background daemon: ${err?.message ?? err}`);
+    return null;
+  }
+  const until = Date.now() + waitMs;
+  while (Date.now() < until) {
+    const session = readAttachableSession({ sessionPath: sessionPath(), isAlive });
+    if (session) return session;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  return null;
+}
+
+/**
  * Start the daemon. Resolves once the bridge is listening and stdio is pumped.
  * All diagnostics go to stderr; stdout belongs to the MCP protocol.
  */
@@ -68,6 +102,8 @@ export async function startDaemon({
   exit = (code) => process.exit(code),
 } = {}) {
   const startStdio = startStdioServer ?? (await loadStdio());
+  // This process's id as an MCP client: tabs it opens are its own.
+  const clientId = crypto.randomUUID();
 
   // Stable secret + session file: the native host answers the extension from the
   // file, so both sides must agree on a secret that survives a daemon restart.
@@ -76,7 +112,34 @@ export async function startDaemon({
 
   let bridge;
   let attached = false;
-  try {
+
+  // A real install (no port override): an MCP client attaches to the background
+  // daemon, starting it when none runs, so the bridge outlives any one client.
+  // Tests and second instances set AGENT_SHELL_PORT and keep the in-process bridge.
+  // CAS_SHARED_DAEMON=1 turns it on for an overridden port too (tests of this path).
+  const sharedDaemon =
+    !serveOnly &&
+    process.env.CAS_IN_PROCESS_BRIDGE !== '1' &&
+    (process.env.AGENT_SHELL_PORT === undefined || process.env.CAS_SHARED_DAEMON === '1');
+  if (sharedDaemon) {
+    const session =
+      readAttachableSession({ sessionPath: sessionPath(), isAlive }) ?? (await startServeDaemon({ logger }));
+    if (session) {
+      bridge = createAttachedBridge({
+        port: session.port,
+        host: session.host ?? host,
+        secret: session.secret,
+        version: session.version ?? null,
+        clientId,
+      });
+      attached = true;
+      logger(`[cas-daemon] attached to the background daemon at ${bridge.url} as client ${clientId.slice(0, 8)}`);
+    } else {
+      logger('[cas-daemon] no background daemon could be started; serving the bridge from this process');
+    }
+  }
+
+  if (!bridge) try {
     bridge = await createBridge({
       port,
       host,
@@ -112,6 +175,7 @@ export async function startDaemon({
       host: session.host ?? host,
       secret: session.secret,
       version: session.version ?? null,
+      clientId,
     });
     attached = true;
     logger(
@@ -156,6 +220,7 @@ export async function startDaemon({
         bridge,
         version: bridge.version,
         logger,
+        clientId,
         onExit: (code) => {
           void stop(code ?? 0);
         },
@@ -182,7 +247,7 @@ export async function startDaemon({
           : `from ${adopted.created ? 'new' : 'existing'} ${path.join(stateDir(), 'secret')}`
       }`,
   );
-  logger(
+  if (!attached) logger(
     sessionFile
       ? `[cas-daemon] session file ${sessionFile} (0600) - the native host hands this to the extension`
       : `[cas-daemon] not publishing a session file (port ${bridge.port ?? port} is not the default; ` +

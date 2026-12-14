@@ -1,7 +1,7 @@
 ---
 plan: tools-audit-fixes
 slug: 261214-1037-tools-audit-fixes
-status: in-progress
+status: done
 created: 2026-12-14
 project: browser-agent-shell
 mode: auto

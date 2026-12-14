@@ -84,6 +84,8 @@ export const MAX_POLL_MS = 25_000;
 // Large enough for a page_screenshot result (base64 PNG can be tens of MB), small
 // enough that a hostile loopback process cannot exhaust memory with one request.
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
+/** A tool call's own arguments: far smaller than a result. */
+export const CALL_BODY_BYTES = 1024 * 1024;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -304,7 +306,7 @@ export async function createBridge({
       });
     }, job.execMs);
     job.timer.unref?.();
-    sendJson(res, 200, { job: { id: job.id, tool: job.tool, args: job.args } }, headers);
+    sendJson(res, 200, { job: { id: job.id, tool: job.tool, args: job.args, clientId: job.clientId } }, headers);
   }
 
   function pump() {
@@ -324,7 +326,7 @@ export async function createBridge({
    * tests; the extension learns it from GET /jobs.
    * `signal` aborts a job that nobody is waiting for any more (caller went away).
    */
-  function enqueueJob(tool, args = {}, { timeoutMs = jobTimeoutMs, execMs = execBudgetMs(tool, args, jobTimeoutMs), signal } = {}) {
+  function enqueueJob(tool, args = {}, { timeoutMs = jobTimeoutMs, execMs = execBudgetMs(tool, args, jobTimeoutMs), signal, clientId = null } = {}) {
     const id = `j${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
     stats.jobsQueued += 1;
     let resolveJob;
@@ -335,6 +337,7 @@ export async function createBridge({
       id,
       tool,
       args,
+      clientId,
       enqueuedAt: Date.now(),
       deliveredAt: null,
       ackedAt: null,
@@ -398,26 +401,26 @@ export async function createBridge({
    * The one entry point both MCP tools/call and POST /call use: validate, apply
    * policy, queue, audit. Never throws for an expected refusal.
    */
-  async function callTool({ tool, args = {}, signal } = {}) {
+  async function callTool({ tool, args = {}, signal, clientId = null } = {}) {
     const started = Date.now();
     if (typeof tool !== 'string' || tool.length === 0) {
       return { ok: false, code: 'BAD_ARGS', message: 'tool must be a non-empty string.' };
     }
     if (!getTool(tool)) {
       stats.refusals += 1;
-      await safeAudit({ tool, args, outcome: 'refused', code: 'UNKNOWN_TOOL', ms: Date.now() - started });
+      await safeAudit({ tool, args, clientId, outcome: 'refused', code: 'UNKNOWN_TOOL', ms: Date.now() - started });
       return { ok: false, code: 'UNKNOWN_TOOL', message: `Unknown tool "${tool}".` };
     }
     const validation = validateArgs(tool, args);
     if (!validation.ok) {
       stats.refusals += 1;
-      await safeAudit({ tool, args, outcome: 'refused', code: 'BAD_ARGS', ms: Date.now() - started });
+      await safeAudit({ tool, args, clientId, outcome: 'refused', code: 'BAD_ARGS', ms: Date.now() - started });
       return { ok: false, code: 'BAD_ARGS', message: `Invalid arguments for ${tool}: ${validation.errors.join('; ')}` };
     }
     const verdict = policy.evaluate({ tool, args });
     if (!verdict.allow) {
       stats.refusals += 1;
-      await safeAudit({ tool, args, outcome: 'refused', code: verdict.code, ms: Date.now() - started });
+      await safeAudit({ tool, args, clientId, outcome: 'refused', code: verdict.code, ms: Date.now() - started });
       return { ok: false, code: verdict.code, message: verdict.message };
     }
 
@@ -426,17 +429,18 @@ export async function createBridge({
     const real = await resolveUploadPaths(tool, args);
     if (!real.ok) {
       stats.refusals += 1;
-      await safeAudit({ tool, args, outcome: 'refused', code: real.code, ms: Date.now() - started });
+      await safeAudit({ tool, args, clientId, outcome: 'refused', code: real.code, ms: Date.now() - started });
       return { ok: false, code: real.code, message: real.message };
     }
     args = real.args;
 
-    const outcome = await enqueue(tool, args, { signal });
+    const queued = enqueueJob(tool, args, { signal, clientId });
+    const outcome = await queued.promise;
     const ms = Date.now() - started;
     if (outcome.ok) {
-      await safeAudit({ tool, args, outcome: 'ok', ms });
+      await safeAudit({ tool, args, clientId, jobId: queued.id, outcome: 'ok', ms });
     } else {
-      await safeAudit({ tool, args, outcome: audit.outcomeForCode(outcome.code), code: outcome.code, ms });
+      await safeAudit({ tool, args, clientId, jobId: queued.id, outcome: audit.outcomeForCode(outcome.code), code: outcome.code, ms });
     }
     return outcome;
   }
@@ -483,7 +487,12 @@ export async function createBridge({
       if (!finished) abort.abort();
     });
 
-    const outcome = await callTool({ tool: payload.tool, args: payload.args ?? {}, signal: abort.signal });
+    const outcome = await callTool({
+      tool: payload.tool,
+      args: payload.args ?? {},
+      signal: abort.signal,
+      clientId: typeof payload.clientId === 'string' ? payload.clientId.slice(0, 64) : null,
+    });
     finished = true;
     if (outcome.ok) return sendJson(res, 200, { ok: true, result: outcome.result }, proofHeaders);
     return sendJson(
@@ -592,13 +601,30 @@ export async function createBridge({
       return sendJson(res, 200, { ok: true, startedAt, version });
     }
     if (method === 'GET' && pathname === '/challenge') {
-      return sendJson(res, 200, challenges.issue());
+      const issued = challenges.issue();
+      if (!issued) {
+        // Full: refuse rather than push out a nonce a real client is about to use.
+        // Open nonces expire within the TTL, so this clears itself.
+        return deny(res, 429, 'TOO_MANY_CHALLENGES', 'Too many open challenges; retry shortly.');
+      }
+      // Proof that this daemon holds the secret, checked by a client before it sends
+      // a signed body: a process squatting on the port learns nothing from the call.
+      return sendJson(res, 200, issued, { 'x-cas-challenge-proof': pairing.hmacHex(`${issued.nonce}.challenge`) });
+    }
+
+    // Headers and a live nonce are checked before the body is read, so an
+    // unauthenticated request cannot make the daemon buffer megabytes.
+    const presented = header(req, 'x-cas-nonce');
+    if (!presented || !header(req, 'x-cas-hmac') || !Number.isFinite(Number(header(req, 'x-cas-ts'))) || !challenges.has(presented)) {
+      stats.authFailures += 1;
+      return deny(res, 403, 'UNAUTHORIZED', 'Missing pairing headers or an unknown nonce.');
     }
 
     let body = Buffer.alloc(0);
     if (method !== 'GET' && method !== 'HEAD') {
       try {
-        body = await readBody(req);
+        // A call is small; only a job result (a screenshot, a PDF) is large.
+        body = await readBody(req, pathname === '/call' ? CALL_BODY_BYTES : MAX_BODY_BYTES);
       } catch (err) {
         const code = err?.code === 'BODY_TOO_LARGE' ? 'BODY_TOO_LARGE' : 'BODY_READ_FAILED';
         return deny(res, code === 'BODY_TOO_LARGE' ? 413 : 400, code, `Could not read request body: ${err?.message ?? err}`);

@@ -3215,6 +3215,8 @@ globalThis.__agentShell = {
     isAttached: (tabId) => dbg.isAttached(tabId),
     attachedTabIds: () => dbg.attachedTabIds(),
     send: (tabId, method, params) => dbg.sendCommand(tabId, method, params),
+    // Run one tool as a given MCP client, the way a job from the daemon runs.
+    asClient: (clientId, fn, args) => tabs.runAsClient(clientId, () => globalThis.__agentShell[fn](args)),
   },
   groups: {
     forDomain: (tabId, opts) => groups.groupForDomain(tabId, opts),

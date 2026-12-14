@@ -21,7 +21,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { noteForAgent, wrapUntrusted } from '../../shared/envelope.mjs';
-import { PROTOCOL_VERSION, SERVER_NAME, toolList, validateArgs } from '../../shared/mcp-tools.mjs';
+import { negotiateProtocolVersion, SERVER_NAME, toolList, validateArgs } from '../../shared/mcp-tools.mjs';
+import * as audit from '../audit.mjs';
 
 export const INSTRUCTIONS =
   'browser-agent-shell drives the user’s own Chrome through a visible agent tab group and cursor. ' +
@@ -268,8 +269,11 @@ export function createMcpServer({
   output = process.stdout,
   logger = (line) => process.stderr.write(`${line}\n`),
   onExit = null,
+  // One id per MCP client process: tab ownership and the audit are kept per client,
+  // so one agent cannot close another agent's tabs.
+  clientId = crypto.randomUUID(),
 } = {}) {
-  const state = { initialized: false, shuttingDown: false, closed: false };
+  const state = { initialized: false, shuttingDown: false, closed: false, protocolVersion: null, clientId };
   /** In-flight tools/call requests by JSON-RPC id, so notifications/cancelled can abort them. */
   const inFlight = new Map();
 
@@ -293,7 +297,22 @@ export function createMcpServer({
     if (!validation.ok) {
       // Name the tool: an agent must be able to tell which call it got wrong.
       const label = typeof name === 'string' && name.length > 0 ? `tool "${name}"` : 'tools/call';
-      return fail(id, ERROR.INVALID_PARAMS, `Invalid arguments for ${label}: ${validation.errors.join('; ')}`);
+      const message = `Invalid arguments for ${label}: ${validation.errors.join('; ')}`;
+      // Refused here, so the bridge never sees it: audited here, or it leaves no trace.
+      if (typeof name === 'string' && name.length > 0) {
+        await audit
+          .record({ tool: name, args, outcome: 'refused', code: validation.tool ? 'BAD_ARGS' : 'UNKNOWN_TOOL', ms: 0, clientId })
+          .catch(() => {});
+      }
+      // From 2025-11-25 a bad argument is a tool error, which the model sees and can
+      // correct; a JSON-RPC error goes to the client and usually stops there.
+      if (validation.tool && state.protocolVersion >= '2025-11-25') {
+        return reply(id, {
+          content: [{ type: 'text', text: JSON.stringify({ ok: false, code: 'BAD_ARGS', message }) }],
+          isError: true,
+        });
+      }
+      return fail(id, ERROR.INVALID_PARAMS, message);
     }
     if (!bridge || typeof bridge.callTool !== 'function') {
       return fail(id, ERROR.INTERNAL, 'No bridge is attached to this MCP server.');
@@ -306,7 +325,7 @@ export function createMcpServer({
     inFlight.set(id, controller);
     let outcome;
     try {
-      outcome = await bridge.callTool({ tool: name, args, signal: controller.signal });
+      outcome = await bridge.callTool({ tool: name, args, signal: controller.signal, clientId });
     } finally {
       inFlight.delete(id);
     }
@@ -338,12 +357,20 @@ export function createMcpServer({
       return undefined;
     }
 
+    // Nothing but initialize and ping before initialize: a client that skips it has
+    // agreed on no protocol version, so there is no version to answer in.
+    if (!state.initialized && method !== 'initialize' && method !== 'ping' && !method.startsWith('notifications/')) {
+      if (!isNotification) fail(id, ERROR.INVALID_REQUEST, `Server not initialized: send initialize before ${method}.`);
+      return undefined;
+    }
+
     switch (method) {
       case 'initialize':
         state.initialized = true;
+        state.protocolVersion = negotiateProtocolVersion(params?.protocolVersion);
         if (!isNotification) {
           reply(id, {
-            protocolVersion: PROTOCOL_VERSION,
+            protocolVersion: state.protocolVersion,
             capabilities: { tools: { listChanged: false } },
             serverInfo: { name: SERVER_NAME, version, title: 'browser-agent-shell' },
             instructions: INSTRUCTIONS,
@@ -419,8 +446,8 @@ export function createMcpServer({
  * Attach a server to a stdio pair and pump newline-delimited messages.
  * Returns { server, stop }.
  */
-export function startStdioServer({ input = process.stdin, output = process.stdout, bridge, version, logger, onExit } = {}) {
-  const server = createMcpServer({ bridge, version, output, logger, onExit });
+export function startStdioServer({ input = process.stdin, output = process.stdout, bridge, version, logger, onExit, clientId } = {}) {
+  const server = createMcpServer({ bridge, version, output, logger, onExit, ...(clientId ? { clientId } : {}) });
   let buffer = '';
   // In-flight handlers: when stdin closes we drain them instead of exiting with
   // an answer still in the pipeline (a queued tool call may still be running).

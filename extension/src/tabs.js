@@ -95,17 +95,39 @@ export async function resolveTargetTab(explicit) {
   );
 }
 
+/**
+ * The MCP client whose job is running. The daemon tags every job with the client
+ * that sent it; tabs that client opens are its own, and another client's call
+ * cannot close or regroup them. Jobs run one at a time, so one slot is enough.
+ */
+let currentClient = null;
+export async function runAsClient(clientId, fn) {
+  const before = currentClient;
+  currentClient = typeof clientId === 'string' && clientId ? clientId : null;
+  try {
+    return await fn();
+  } finally {
+    currentClient = before;
+  }
+}
+
 export async function markOwned(tabId) {
   // Read and write inside one update, so a concurrent update cannot drop this tab.
   const next = await updateSession((state) => ({
-    owned: { ...(state.owned ?? {}), [String(tabId)]: { owned: true, createdAt: Date.now() } },
+    owned: {
+      ...(state.owned ?? {}),
+      [String(tabId)]: { owned: true, createdAt: Date.now(), ...(currentClient ? { clientId: currentClient } : {}) },
+    },
   }));
   return next.owned[String(tabId)];
 }
 
+/** Owned by the agent, and by this client when both the tab and the call name one. */
 export async function isOwned(tabId) {
   const state = await session();
-  return Boolean(state.owned?.[String(tabId)]?.owned);
+  const entry = state.owned?.[String(tabId)];
+  if (!entry?.owned) return false;
+  return !entry.clientId || !currentClient || entry.clientId === currentClient;
 }
 
 export async function listTabs() {

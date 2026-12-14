@@ -23,7 +23,14 @@
 // extension still exposes it on `__agentShell` for the panel. See
 // daemon/README.md § "Tool surface" and tests/unit/tools-schema.test.mjs.
 
-export const PROTOCOL_VERSION = '2025-06-18';
+/** The newest MCP protocol version this server speaks. */
+export const PROTOCOL_VERSION = '2025-11-25';
+/** Every version this server accepts, newest first. */
+export const SUPPORTED_PROTOCOL_VERSIONS = Object.freeze(['2025-11-25', '2025-06-18', '2024-11-05']);
+/** The version to answer with: the client's when supported, else the newest. */
+export function negotiateProtocolVersion(requested) {
+  return SUPPORTED_PROTOCOL_VERSIONS.includes(requested) ? requested : PROTOCOL_VERSION;
+}
 export const SERVER_NAME = 'browser-agent-shell';
 
 const TAB_ID = {

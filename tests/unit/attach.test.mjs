@@ -19,6 +19,10 @@ import test from 'node:test';
 
 import { createAttachedBridge, readAttachableSession } from '../../daemon/attach.mjs';
 import { TOOL_NAMES } from '../../shared/mcp-tools.mjs';
+import { getSecret, hmacHex } from '../../daemon/pairing.mjs';
+
+/** What the real daemon sends to prove it holds the secret. */
+const proof = (message) => hmacHex(message);
 
 function tempHome() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'cas-attach-'));
@@ -71,7 +75,7 @@ test('attach: the bridge signature matches what the daemon verifies', async () =
     req.on('end', () => {
       const body = Buffer.concat(chunks).toString('utf8');
       if (req.url === '/challenge') {
-        res.writeHead(200, { 'content-type': 'application/json' });
+        res.writeHead(200, { 'content-type': 'application/json', 'x-cas-challenge-proof': proof('n1.challenge') });
         res.end(JSON.stringify({ nonce: 'n1' }));
         return;
       }
@@ -87,7 +91,7 @@ test('attach: the bridge signature matches what the daemon verifies', async () =
         res.end(JSON.stringify({ ok: false, code: 'UNAUTHORIZED', message: 'signature did not verify' }));
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'x-cas-proof': proof('n1.ok') });
       res.end(JSON.stringify({ ok: true, result: { tabs: [{ tabId: 1 }] } }));
     });
   });
@@ -111,11 +115,11 @@ test('attach: a refusal from the daemon comes back as a refusal, not a throw', a
     req.resume();
     req.on('end', () => {
       if (req.url === '/challenge') {
-        res.writeHead(200, { 'content-type': 'application/json' });
+        res.writeHead(200, { 'content-type': 'application/json', 'x-cas-challenge-proof': proof('n2.challenge') });
         res.end(JSON.stringify({ nonce: 'n2' }));
         return;
       }
-      res.writeHead(200, { 'content-type': 'application/json' });
+      res.writeHead(200, { 'content-type': 'application/json', 'x-cas-proof': proof('n2.ok') });
       res.end(JSON.stringify({ ok: false, code: 'PAUSED', message: 'the agent is paused' }));
     });
   });
@@ -123,7 +127,7 @@ test('attach: a refusal from the daemon comes back as a refusal, not a throw', a
   const { port } = server.address();
 
   try {
-    const bridge = createAttachedBridge({ port, secret: 'k'.repeat(64) });
+    const bridge = createAttachedBridge({ port, secret: getSecret() });
     const outcome = await bridge.callTool({ tool: 'page_click', args: { ref: 'e1' } });
     assert.equal(outcome.ok, false);
     assert.equal(outcome.code, 'PAUSED', 'the code must survive so the agent can react to it');

@@ -10,6 +10,7 @@
 
 import { push } from './log.js';
 import { isPaused } from './lease.js';
+import { runAsClient } from './tabs.js';
 
 const DEFAULTS = { port: 8899, host: '127.0.0.1', waitMs: 20000, retryMs: 1500 };
 /** Must match `name` in the host manifest written by extension/src/install-host.mjs. */
@@ -192,7 +193,8 @@ function callTool(name, args) {
 
 async function runJob(job) {
   try {
-    const result = await callTool(job.tool, job.args);
+    // Ownership checks inside the call are per MCP client.
+    const result = await runAsClient(job.clientId, () => callTool(job.tool, job.args));
     return { ok: true, result };
   } catch (err) {
     return {
