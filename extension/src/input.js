@@ -135,13 +135,35 @@ export async function click(tabId, { x, y, button = 'left', clickCount = 1, modi
  * lost and, per T04.4, releases the button before reporting - never leave a
  * mouse pressed.
  */
-export async function drag(tabId, points, { stepDelayMs = 9, onPoint } = {}) {
+/**
+ * An HTML5 drag (draggable=true) never starts from synthetic mouse events alone:
+ * Chrome begins the platform drag and waits for the OS, so dragstart fired and
+ * nothing moved. With Input.setInterceptDrags on, Chrome reports the drag it would
+ * have started (Input.dragIntercepted, with its data) and the rest is driven with
+ * Input.dispatchDragEvent. Only turned on when the press lands on a draggable
+ * element; ordinary mouse drags keep the mouse-event path.
+ */
+const intercepted = new Map();
+chrome.debugger?.onEvent?.addListener((source, method, params) => {
+  if (method !== 'Input.dragIntercepted' || typeof source?.tabId !== 'number') return;
+  const waiting = intercepted.get(source.tabId);
+  if (waiting) waiting(params.data);
+});
+
+export async function drag(tabId, points, { stepDelayMs = 9, onPoint, html5 = false } = {}) {
   if (!Array.isArray(points) || points.length === 0) {
     throw new ShellError(ERR.BAD_ARGS, 'drag needs at least one point');
   }
   const [first, ...rest] = points;
-  const result = { ok: true, dispatched: 0, aborted: false };
+  const result = { ok: true, dispatched: 0, aborted: false, html5Drag: false };
   let pressed = false;
+  let dragData = null;
+  if (html5) {
+    await sendCommand(tabId, 'Input.setInterceptDrags', { enabled: true });
+    intercepted.set(tabId, (data) => {
+      dragData = data;
+    });
+  }
 
   const release = async () => {
     const last = result.lastPoint ?? first;
@@ -178,17 +200,41 @@ export async function drag(tabId, points, { stepDelayMs = 9, onPoint } = {}) {
           break;
         }
         if (onPoint) await onPoint(p);
-        await sendCommand(
-          tabId,
-          'Input.dispatchMouseEvent',
-          mouseParams('mouseMoved', p.x, p.y, { button: 'none', buttons: 1 }),
-        );
+        if (dragData) {
+          // The page's drag is under way: move it as a drag, not as a mouse.
+          await sendCommand(tabId, 'Input.dispatchDragEvent', {
+            type: result.html5Drag ? 'dragOver' : 'dragEnter',
+            x: p.x,
+            y: p.y,
+            data: dragData,
+          });
+          result.html5Drag = true;
+        } else {
+          await sendCommand(
+            tabId,
+            'Input.dispatchMouseEvent',
+            // An HTML5 drag starts only from a move that carries the pressed button.
+            mouseParams('mouseMoved', p.x, p.y, { button: html5 ? 'left' : 'none', buttons: 1 }),
+          );
+          // Chrome reports the intercepted drag shortly after the move that starts it.
+          if (html5 && !dragData) await sleep(20);
+        }
         result.lastPoint = p;
         result.dispatched += 1;
         if (stepDelayMs) await sleep(stepDelayMs);
       }
     });
   } finally {
+    if (dragData && result.lastPoint) {
+      const last = result.lastPoint;
+      const kind = result.aborted ? 'dragCancel' : 'drop';
+      await sendCommand(tabId, 'Input.dispatchDragEvent', { type: kind, x: last.x, y: last.y, data: dragData }).catch(() => {});
+      result.dispatched += 1;
+    }
+    if (html5) {
+      intercepted.delete(tabId);
+      await sendCommand(tabId, 'Input.setInterceptDrags', { enabled: false }).catch(() => {});
+    }
     if (pressed) {
       await release().catch(() => {});
       if (result.aborted) await lease.finishYield();

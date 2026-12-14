@@ -40,10 +40,15 @@ const authRuns = new Map();
  * broken network. So every paused request is continued, whether or not it carries a
  * challenge, and the whole thing is bounded by a deadline and disarmed in a finally.
  */
-export async function armAuth(tabId, { username, password, timeoutMs = 15000 }, sendCommand) {
+export async function armAuth(tabId, { username, password, origin, timeoutMs = 15000 }, sendCommand) {
   const run = {
     username,
     password,
+    // The only origin these credentials are for. A redirect to another host, or a
+    // proxy asking, gets CancelAuth: the password never leaves for a server the
+    // caller did not name.
+    origin,
+    refused: null,
     challenged: null,
     answered: 0,
     continued: 0,
@@ -84,6 +89,47 @@ export async function armAuth(tabId, { username, password, timeoutMs = 15000 }, 
   return { run, outcome, disarm };
 }
 
+/** Normalise an origin for comparison: scheme, host and port, with default ports dropped. */
+export function sameOrigin(a, b) {
+  try {
+    return new URL(a).origin === new URL(b).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Answer one challenge: credentials for the named origin, CancelAuth for anything else.
+ * A second challenge after an answer means the server refused the credentials:
+ * answering again would loop, and reporting success would be a lie.
+ */
+async function answerChallenge(tabId, run, params, sendCommand) {
+  const challenge = params.authChallenge ?? {};
+  const cancel = () =>
+    sendCommand(tabId, 'Fetch.continueWithAuth', {
+      requestId: params.requestId,
+      authChallengeResponse: { response: 'CancelAuth' },
+    }).catch(() => {});
+  if (challenge.source === 'Proxy' || !sameOrigin(challenge.origin, run.origin)) {
+    run.refused = { origin: challenge.origin ?? null, source: challenge.source ?? null };
+    await cancel();
+    if (run.timer) clearTimeout(run.timer);
+    run.resolve({ state: 'other-origin', run });
+    return;
+  }
+  if (run.answered > 0) {
+    await cancel();
+    if (run.timer) clearTimeout(run.timer);
+    run.resolve({ state: 'rejected', run });
+    return;
+  }
+  run.answered += 1;
+  await sendCommand(tabId, 'Fetch.continueWithAuth', {
+    requestId: params.requestId,
+    authChallengeResponse: { response: 'ProvideCredentials', username: run.username, password: run.password },
+  });
+}
+
 /** Wire Chrome's events. Called once from the worker. */
 export function listen(chromeApi = chrome, sendCommand) {
   chromeApi.debugger.onEvent.addListener(async (source, method, params) => {
@@ -106,25 +152,7 @@ export function listen(chromeApi = chrome, sendCommand) {
           realm: params.authChallenge?.realm ?? null,
           origin: params.authChallenge?.origin ?? null,
         };
-        if (params.authChallengeResponse === 'CancelAuth') return;
-        // A second challenge for the same navigation means Chrome asked again because
-        // the credentials were refused. Answering forever would be a loop, and reporting
-        // success would be a lie.
-        if (run.answered > 0) {
-          if (run.timer) clearTimeout(run.timer);
-          run.resolve({ state: 'rejected', run });
-          return;
-        }
-        if (run.answered > 0) {
-          if (run.timer) clearTimeout(run.timer);
-          run.resolve({ state: 'rejected', run });
-          return;
-        }
-        run.answered += 1;
-        await sendCommand(tabId, 'Fetch.continueWithAuth', {
-          requestId: params.requestId,
-          authChallengeResponse: { response: 'ProvideCredentials', username: run.username, password: run.password },
-        });
+        await answerChallenge(tabId, run, params, sendCommand);
         return;
       }
 
@@ -134,23 +162,6 @@ export function listen(chromeApi = chrome, sendCommand) {
           if (run.timer) clearTimeout(run.timer);
           run.resolve({ state: 'ok', run });
         }
-        return;
-      }
-
-      if (method === 'Fetch.requestPaused' && params.authChallenge) {
-        // Some Chrome builds report the challenge as requestPaused carrying authChallenge
-        // and never emit authRequired. Answer it here so the answer does not depend on
-        // which of the two shapes this build uses.
-        run.challenged = {
-          scheme: params.authChallenge.scheme ?? null,
-          realm: params.authChallenge.realm ?? null,
-          origin: params.authChallenge.origin ?? null,
-        };
-        run.answered += 1;
-        await sendCommand(tabId, 'Fetch.continueWithAuth', {
-          requestId: params.requestId,
-          authChallengeResponse: { response: 'ProvideCredentials', username: run.username, password: run.password },
-        });
         return;
       }
 

@@ -1076,7 +1076,7 @@ export function setFormValue({ ref, documentId, value, clamp = false }) {
  *
  * Self-contained, because executeScript drops module scope.
  */
-export function selectOption({ ref, documentId, by, wanted }) {
+export function selectOption({ ref, documentId, by, wanted, replace = true }) {
   const store = globalThis.__agentShellRefs;
   if (!store?.byRef) return { ok: false, reason: 'no-snapshot' };
   if (documentId && store.documentId !== documentId) return { ok: false, reason: 'document-changed' };
@@ -1085,6 +1085,7 @@ export function selectOption({ ref, documentId, by, wanted }) {
   if (!el) return { ok: false, reason: 'stale-ref' };
   if (!el.isConnected) return { ok: false, reason: 'detached' };
   if (el.tagName?.toLowerCase() !== 'select') return { ok: false, reason: 'not-a-select', tag: el.tagName };
+  if (el.disabled || el.closest?.('fieldset:disabled')) return { ok: false, reason: 'select-disabled' };
 
   const options = [...el.options];
   const offered = options.slice(0, 60).map((o) => ({
@@ -1096,7 +1097,15 @@ export function selectOption({ ref, documentId, by, wanted }) {
   const norm = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 
   let targets;
-  if (by === 'index') {
+  if (by === 'values') {
+    // Every value is checked before anything changes: a second value that does not
+    // exist used to leave the first one selected and report a failure.
+    const list = Array.isArray(wanted) ? wanted.map(String) : [String(wanted)];
+    const missing = list.filter((v) => !options.some((o) => o.value === v));
+    if (missing.length) return { ok: false, reason: 'no-such-option', by, wanted: missing, offered };
+    if (!el.multiple && list.length > 1) return { ok: false, reason: 'not-multiple', offered };
+    targets = options.filter((o) => list.includes(o.value));
+  } else if (by === 'index') {
     const i = Number(wanted);
     if (!Number.isInteger(i) || i < 0 || i >= options.length) {
       return { ok: false, reason: 'no-such-index', index: i, count: options.length, offered };
@@ -1125,7 +1134,8 @@ export function selectOption({ ref, documentId, by, wanted }) {
     return { ok: false, reason: 'not-multiple', offered };
   }
 
-  if (!el.multiple) {
+  // A single select always replaces; a multiple select replaces unless asked to add.
+  if (!el.multiple || replace) {
     for (const o of options) o.selected = false;
   }
   for (const target of targets) target.selected = true;

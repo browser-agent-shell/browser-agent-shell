@@ -180,12 +180,18 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
  * breaks around <p>, tabs between cells, <br>), skips what is not rendered, and
  * replaces every form control with its label.
  */
-export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetMs = 2500 } = {}) {
+export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetMs = 2500, expectHash = null } = {}) {
   const started = performance.now();
 
   function contentRoot() {
-    const explicit = document.querySelector('main, [role="main"], article');
-    if (explicit && (explicit.innerText ?? '').trim().length > 200) return explicit;
+    // A page that names its main region is believed, at any length: a short order
+    // confirmation is all main content. An <article> is the region only when it is
+    // the only one; a feed of three articles is three, and reading the first lost
+    // the other two.
+    const main = document.querySelector('main, [role="main"]');
+    if (main && (main.innerText ?? '').trim().length > 0) return main;
+    const articles = document.querySelectorAll('article');
+    if (articles.length === 1 && (articles[0].innerText ?? '').trim().length > 200) return articles[0];
 
     let best = document.body;
     let bestScore = 0;
@@ -206,7 +212,14 @@ export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetM
 
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'HEAD', 'TITLE', 'META', 'LINK']);
   const CONTROLS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
-  const counts = { crossOriginFrames: 0, sameOriginFrames: 0, openShadowRoots: 0, closedShadowRoots: 0 };
+  const counts = {
+    crossOriginFrames: 0,
+    sameOriginFrames: 0,
+    openShadowRoots: 0,
+    closedShadowRoots: 0,
+    editableRegions: 0,
+    editableChars: 0,
+  };
   let visited = 0;
   let timedOut = false;
 
@@ -275,10 +288,20 @@ export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetM
     const style = styleOf(el);
     const display = style?.display ?? 'inline';
     if (display === 'none') return;
+    // Text a person cannot see: fully transparent, or the visually-hidden pattern
+    // (a 1px clipped box) used for screen-reader-only text.
+    if (style && Number(style.opacity) === 0) return;
+    if (style && style.position === 'absolute' && /rect\(0(px)?,? 0(px)?,? 0(px)?,? 0(px)?\)|inset\(50%\)/.test(`${style.clip} ${style.clipPath}`)) return;
 
     // A field's value is the person's data: never read it, whatever kind of field.
-    // The label stands in for it so the agent still knows a field is there.
+    // The label stands in for it so the agent still knows a field is there. An
+    // editable region is counted, so an empty-looking read is not mistaken for an
+    // empty page (a document editor is mostly one editable region).
     if (CONTROLS.has(tag) || el.isContentEditable) {
+      if (el.isContentEditable && !el.parentElement?.isContentEditable) {
+        counts.editableRegions += 1;
+        counts.editableChars += (el.textContent ?? '').length;
+      }
       const label = labelOf(el);
       if (label) text(` [${label}] `, false);
       return;
@@ -368,29 +391,87 @@ export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetM
     return out.map((o) => o.s).join('').replace(/\n{3,}/g, '\n\n').trim();
   }
 
-  const root = scope === 'body' ? document.body : contentRoot();
-  if (root) walkNode(root, true, false);
-  const full = root ? assemble() : '';
+  // FNV-1a: a cheap fingerprint, so two paged calls can tell whether the text
+  // under them changed.
+  const hashOf = (s) => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  };
 
-  const start = Math.max(0, Math.min(Math.floor(offset) || 0, full.length));
+  const root = scope === 'body' ? document.body : contentRoot();
+
+  // A read that ran out of time leaves a resume point: the root child it stopped at.
+  // A call whose offset is exactly where that read ended continues from there instead
+  // of walking the same first part again and timing out in the same place.
+  const resume = globalThis.__casTextResume;
+  const resuming =
+    offset > 0 && resume && resume.href === location.href && resume.scope === scope && resume.offset === offset && resume.root === root;
+  const base = resuming ? offset : 0;
+  const host = root ? (shadowOf(root) ?? root) : null;
+  let stoppedAt = null;
+  if (root) {
+    const kids = [...(host?.childNodes ?? [])];
+    for (let i = resuming ? resume.child : 0; i < kids.length; i++) {
+      const mark = items.length;
+      walkNode(kids[i], true, false);
+      if (timedOut) {
+        // Drop the half-read child so the next call starts it cleanly; keep it only
+        // when it is the first one, or no progress would ever be made.
+        if (i > (resuming ? resume.child : 0)) {
+          items.length = mark;
+          stoppedAt = i;
+        }
+        break;
+      }
+    }
+  }
+  const full = root ? assemble() : '';
+  globalThis.__casTextResume =
+    stoppedAt !== null ? { href: location.href, scope, root, offset: base + full.length, child: stoppedAt, hash: null } : null;
+
+  const start = resuming ? 0 : Math.max(0, Math.min(Math.floor(offset) || 0, full.length));
   const end = Math.min(full.length, start + maxChars);
-  const nextOffset = end < full.length ? end : null;
+  const more = end < full.length || stoppedAt !== null;
+  const nextOffset = more ? base + end : null;
+  const textHash = hashOf(resuming ? `${resume.hash ?? ''}${full}` : full);
+  if (globalThis.__casTextResume) globalThis.__casTextResume.hash = textHash;
+  const regionChars = full.length;
+  const bodyChars = root && root !== document.body ? (document.body?.innerText ?? '').length : regionChars;
   return {
     text: full.slice(start, end),
-    totalChars: full.length,
-    offset: start,
+    // Unknown while a timed-out read still has a resume point.
+    totalChars: stoppedAt !== null ? null : base + full.length,
+    offset: base + start,
     nextOffset,
     // True when there is more to read, or when the walk ran out of time and the
     // total itself is short. truncatedReason says which.
-    truncated: nextOffset !== null || timedOut,
-    truncatedReason: timedOut ? 'time' : nextOffset !== null ? 'maxChars' : null,
+    truncated: more || timedOut,
+    truncatedReason: timedOut ? 'time' : more ? 'maxChars' : null,
     // Named so a caller can tell which region it read, and argue with it.
     region: root && root !== document.body ? root.tagName.toLowerCase() : 'body',
+    regionChars,
+    bodyChars,
+    ...(scope === 'main' && bodyChars > regionChars * 3 && bodyChars - regionChars > 500
+      ? { note: `The main region holds ${regionChars} of the page's ${bodyChars} characters; scope "body" reads the rest.` }
+      : {}),
     scope,
+    url: location.href,
+    textHash,
+    // The hash the caller got last time: the text it paged through has changed when
+    // this read's text (or, when resuming, the part already read) no longer matches.
+    ...(expectHash ? { changed: resuming ? expectHash !== resume.hash : expectHash !== textHash } : {}),
     frames: { sameOrigin: counts.sameOriginFrames },
     shadowRoots: { open: counts.openShadowRoots, closed: counts.closedShadowRoots },
     // What could not be read is counted, so missing text is never mistaken for none.
-    skipped: { crossOriginFrames: counts.crossOriginFrames },
+    skipped: {
+      crossOriginFrames: counts.crossOriginFrames,
+      editableRegions: counts.editableRegions,
+      editableChars: counts.editableChars,
+    },
     ms: Math.round(performance.now() - started),
   };
 }

@@ -3,6 +3,7 @@ phase: 06
 name: per-tool-fixes
 title: Lỗi riêng từng tool
 priority: P1–P2
+status: done
 depends_on: [03, 04]
 files_owned:
   - extension/src/capture.js, wait.js, console.js, auth.js, clipboard.js, dialog.js, files.js
@@ -58,3 +59,35 @@ Mỗi mục độc lập, có thể chia thành nhiều commit. Mỗi mục: gat
   reviewer của Chrome Web Store sẽ hỏi; ghi lý do trong SECURITY.md.
 - `Input.setInterceptDrags` thay đổi cách mọi thao tác kéo hoạt động. Chỉ bật khi trang có
   `draggable`, và giữ đường mouse event cũ làm mặc định.
+
+## Kết quả (2026-12-14)
+
+- page_auth: credential chỉ gửi cho đúng origin trong `url`, không bao giờ cho proxy; origin khác
+  nhận `CancelAuth` và lỗi nêu origin đã hỏi. Server từ chối là lỗi "rejected those credentials";
+  bỏ khối lặp và nhánh chết.
+- page_clipboard: chạy trong isolated world tạo bằng `Page.createIsolatedWorld`, giữ `userGesture`.
+  Hook của trang trên `navigator.clipboard` hay `Promise.prototype.then` không thấy gì.
+- page_upload / page_drop_files: daemon `realpath` trước khi gửi (`daemon/file-paths.mjs`); danh sách
+  chặn thêm `.npmrc`, `.pypirc`, `.config/gh`, `.envrc`, `.password-store`, profile Chrome,
+  `*.pem/*.key/*.p12/*.pfx`.
+- page_drop_files: listener xác minh ở isolated world, mọi frame, target theo `composedPath`.
+- page_select: từ chối ô thanh toán và select disabled; kiểm hết `values` trước khi đổi; `replace`.
+- page_dialog: `kind` (mặc định confirm, hoặc prompt khi có `promptText`); dialog khác loại không bị
+  trả lời.
+- page_wait_for: `hidden` gồm cả phần tử đã bị xoá; dùng `checkVisibility` thay cho `offsetParent`;
+  thêm `detached`.
+- page_console: entry gắn `documentId` theo `webNavigation.onCommitted`, lọc lúc đọc, không xoá;
+  trả `capturingSince`, `documentId`.
+- page_get_text: `<main>` ở mọi độ dài, `article` chỉ khi có đúng một; `regionChars`, `bodyChars`,
+  `note`; `skipped.editableRegions/editableChars`; bỏ text `opacity:0` và mẫu visually-hidden;
+  `textHash`, `url`, `expectHash`/`changed`; đọc hết giờ để lại điểm tiếp tục cho `nextOffset`.
+- page_click: viewport đổi trước khi bấm thì resolve lại rồi bấm một lần; đổi sau khi bấm chỉ báo
+  `viewportChanged`.
+- page_drag: nhấn trên phần tử `draggable="true"` thì bật `Input.setInterceptDrags` và đi bằng
+  `dispatchDragEvent` (`html5Drag:true`). Chạy được cả headless; mouse move phải mang nút trái.
+- R-2, R-20 đã xong ở phase 03 (clip theo toạ độ document, dpr từ `Page.getLayoutMetrics`).
+- Gate: `tests/e2e/tool-fixes.spec.mjs` (10 gate), `tests/e2e/auth-origin.spec.mjs`. Gates 174/174.
+- **Lệch so với plan:** clipboard dùng isolated world qua CDP thay cho offscreen document: không thêm
+  permission `offscreen`/`clipboardRead` (quyền mới bắt người dùng hiện tại duyệt lại extension).
+  Không chạy lại từng gate trên code cũ để xác nhận đỏ.
+

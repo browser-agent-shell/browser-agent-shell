@@ -45,21 +45,23 @@ export function waitInPage({ kind, selector, text, state, quietMs, timeoutMs, st
       const check = () => {
         const found = document.querySelectorAll(selector);
         const count = found.length;
+        // Shown means a box a person could see. offsetParent was the old test, and it is
+        // null for every position:fixed element, so an open modal counted as hidden.
+        const shown = (el) => {
+          if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
+          const rect = el.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0;
+        };
         if (state === 'hidden') {
-          const allHidden = count > 0 && [...found].every((el) => {
-            const style = getComputedStyle(el);
-            return style.display === 'none' || style.visibility === 'hidden' || el.offsetParent === null;
-          });
-          if (allHidden) return finish(done({ matched: { selector, count, state } }));
+          // Gone counts as hidden: a spinner that is removed is the usual case.
+          if (count === 0 || [...found].every((el) => !shown(el))) return finish(done({ matched: { selector, count, state } }));
+        } else if (state === 'detached') {
+          if (count === 0) return finish(done({ matched: { selector, count, state } }));
         } else if (state === 'attached') {
           if (count > 0) return finish(done({ matched: { selector, count, state } }));
         } else {
           // visible: has a box and is not hidden by CSS.
-          const visible = [...found].find((el) => {
-            const rect = el.getBoundingClientRect();
-            const style = getComputedStyle(el);
-            return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
-          });
+          const visible = [...found].find(shown);
           if (visible) return finish(done({ matched: { selector, count, state } }));
         }
         if (expired()) {

@@ -807,19 +807,34 @@ async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
 
   await showAt(id, { ...point, mode: 'glide', state: 'running', action: `Drop ${paths.length} file(s)` });
 
-  await dbg.sendCommand(id, 'Runtime.evaluate', {
-    expression: `(() => {
-      if (!window.__casDrop) {
-        window.__casDrop = { seen: null };
-        document.addEventListener('drop', (e) => {
-          const n = e.dataTransfer?.files?.length ?? 0;
-          window.__casDrop.seen = { files: n, types: [...(e.dataTransfer?.types ?? [])], target: e.target?.tagName ?? null };
-        }, { capture: true });
-      }
-      window.__casDrop.seen = null;
-      return true;
-    })()`,
-    returnByValue: true,
+  // The listener that confirms the drop runs in the extension's isolated world, in
+  // every frame. It ran in the page's world, where the page could overwrite
+  // window.__casDrop and fake a successful drop, and it missed a drop zone inside a
+  // same-origin iframe. The target is read from composedPath, so a drop zone inside a
+  // shadow root is named, not its host.
+  const inFrames = (func) =>
+    chrome.scripting
+      .executeScript({ target: { tabId: id, allFrames: true }, world: 'ISOLATED', func })
+      .catch(() => []);
+  await inFrames(() => {
+    if (!globalThis.__casDropWatch) {
+      globalThis.__casDropWatch = { seen: null };
+      document.addEventListener(
+        'drop',
+        (e) => {
+          const target = e.composedPath?.()[0] ?? e.target;
+          globalThis.__casDropWatch.seen = {
+            files: e.dataTransfer?.files?.length ?? 0,
+            types: [...(e.dataTransfer?.types ?? [])],
+            target: target?.tagName ?? null,
+            frame: location.href,
+          };
+        },
+        { capture: true },
+      );
+    }
+    globalThis.__casDropWatch.seen = null;
+    return true;
   });
 
   const data = { items: [], files: paths, dragOperationsMask: 1 };
@@ -828,14 +843,10 @@ async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
   }
 
   let seen = null;
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    const read = await dbg.sendCommand(id, 'Runtime.evaluate', {
-      expression: 'window.__casDrop ? window.__casDrop.seen : null',
-      returnByValue: true,
-    });
-    seen = read?.result?.value ?? null;
-    if (seen) break;
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  for (let attempt = 0; attempt < 20 && !seen; attempt += 1) {
+    const results = await inFrames(() => globalThis.__casDropWatch?.seen ?? null);
+    seen = results.map((r) => r?.result).find(Boolean) ?? null;
+    if (!seen) await new Promise((resolve) => setTimeout(resolve, 50));
   }
 
   if (!seen || seen.files < paths.length) {
@@ -855,6 +866,7 @@ async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
     count: seen.files,
     types: seen.types,
     target: seen.target,
+    frame: seen.frame,
   };
 }
 
@@ -975,8 +987,8 @@ async function pageWaitFor({
   if (kind === 'selector' && (typeof selector !== 'string' || selector.length === 0)) {
     throw new ShellError(ERR.BAD_ARGS, 'page_wait_for with kind "selector" needs a selector.');
   }
-  if (kind === 'selector' && !['visible', 'hidden', 'attached'].includes(state)) {
-    throw new ShellError(ERR.BAD_ARGS, `state must be visible, hidden or attached; got ${JSON.stringify(state)}.`);
+  if (kind === 'selector' && !['visible', 'hidden', 'attached', 'detached'].includes(state)) {
+    throw new ShellError(ERR.BAD_ARGS, `state must be visible, hidden, attached or detached; got ${JSON.stringify(state)}.`);
   }
   if (kind === 'text' && (typeof text !== 'string' || text.length === 0)) {
     throw new ShellError(ERR.BAD_ARGS, 'page_wait_for with kind "text" needs text.');
@@ -1180,7 +1192,7 @@ async function pageAuth({ tabId, url, username, password, timeoutMs = 15000 } = 
 
   // Arm first, then navigate: Fetch.enable is awaited, so the interceptor is live before
   // the request that carries the challenge exists.
-  const armed = await auth.armAuth(id, { username, password, timeoutMs }, dbg.sendCommand);
+  const armed = await auth.armAuth(id, { username, password, origin: new URL(url).origin, timeoutMs }, dbg.sendCommand);
   try {
     await pageNavigate({ tabId: id, url }).catch(() => null);
     const outcome = await armed.outcome;
@@ -1192,7 +1204,18 @@ async function pageAuth({ tabId, url, username, password, timeoutMs = 15000 } = 
 
 /** Turn whatever the auth run saw into the tool's answer. Never claims more than measured. */
 async function finishAuth({ id, url, username, timeoutMs, outcome, started }) {
-  if (outcome.state === 'CancelAuth') {
+  if (outcome.state === 'other-origin') {
+    const seen = outcome.run?.refused ?? {};
+    throw new ShellError(
+      ERR.BAD_ARGS,
+      seen.source === 'Proxy'
+        ? 'A proxy asked for credentials; page_auth answers only the site, so nothing was sent.'
+        : `The credentials are for ${new URL(url).origin}, but ${seen.origin ?? 'another origin'} asked for them ` +
+          '(a redirect?). Nothing was sent; call page_auth with that url if it is the right site.',
+      { tabId: id, url, challengedBy: seen.origin ?? null, source: seen.source ?? null },
+    );
+  }
+  if (outcome.state === 'CancelAuth' || outcome.state === 'rejected') {
     throw new ShellError(ERR.BAD_ARGS, `The server rejected those credentials (${outcome.run?.challenged?.realm ?? 'no realm'}).`, {
       tabId: id,
       realm: outcome.run?.challenged?.realm ?? null,
@@ -1421,8 +1444,12 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
     confirmed = 'approved-earlier';
   }
 
+  // Measured before the glide, to compare with the viewport just before dispatch.
+  const geometry = () => refs.inject(id, () => ({ w: window.innerWidth, h: window.innerHeight }), []).catch(() => null);
+  const atResolve = await geometry();
+
   // Cursor glides to the target, then holds 120 ms so the user sees where the
-  // click is going before it happens (phase 03 T03.5).
+  // click is going before it happens.
   const actionLabel = `${button === 'left' ? 'Click' : `${button[0].toUpperCase()}${button.slice(1)} click`}` +
     `${clickCount > 1 ? ` ×${clickCount}` : ''}${resolved?.name ? ` "${clip(resolved.name, 28)}"` : ''}`;
   await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', pressed: false, action: actionLabel });
@@ -1439,26 +1466,30 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
   // Guard against a viewport that changes between resolving the ref and
   // dispatching the click. Measured on a real page: the side panel opened, the
   // window narrowed by ~250 px, and the click went to the old coordinate - landing
-  // on empty space while the tool reported success. A resize re-resolves and
-  // retries once; if it moved again, the click is refused rather than guessed.
-  const geometry = () => refs.inject(id, () => ({ w: window.innerWidth, h: window.innerHeight }), []).catch(() => null);
-
+  // on empty space while the tool reported success. A resize before dispatch
+  // re-resolves first, so the one click goes to the right place.
+  //
+  // A resize after the click is not retried: the click itself is the usual cause (a
+  // button that goes full screen or opens a panel), and clicking again pressed it a
+  // second time. It is reported instead.
   const clickOnce = () => withAction(id, () => input.click(id, { x: point.x, y: point.y, button, clickCount, modifiers }));
+  const differs = (a, b) => a && b && (a.w !== b.w || a.h !== b.h);
 
   let result;
+  let movedBeforeClick = false;
   try {
     const before = await geometry();
-    result = await clickOnce();
-    const after = await geometry();
-    if (before && after && (before.w !== after.w || before.h !== after.h) && hasRef) {
-      // The page shifted under us; the click may have missed. Re-resolve and retry.
+    if (differs(atResolve, before) && hasRef) {
       const fresh = await refs.resolve(id, ref);
       point = fresh.center;
+      movedBeforeClick = true;
       await showAt(id, { x: point.x, y: point.y, mode: 'immediate', pressed: true, holding: true });
-      result = await clickOnce();
-      await push({ step: 'click-retried', tabId: id, reason: 'viewport-resized', from: before, to: after });
-      result.retriedAfterResize = true;
+      await push({ step: 'click-re-resolved', tabId: id, reason: 'viewport-resized', from: atResolve, to: before });
     }
+    result = await clickOnce();
+    const after = await geometry();
+    if (movedBeforeClick) result.reResolvedAfterResize = true;
+    if (differs(before, after)) result.viewportChanged = true;
   } finally {
     await cursor(id, { pressed: false, holding: false }).catch(() => {});
   }
@@ -1789,7 +1820,7 @@ async function setValueInput(id, { ref, form, text }) {
  * the value where it was. This sets the selection and fires input + change, then
  * reports the selection the page ended up with.
  */
-async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
+async function pageSelect({ tabId, ref, value, label, values, index, replace = true } = {}) {
   const started = Date.now();
   if (!ref) throw new ShellError(ERR.BAD_ARGS, 'page_select needs a ref');
   const given = [value, label, index, values].filter((v) => v !== undefined && v !== null);
@@ -1803,6 +1834,12 @@ async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
   const { id } = await action('page_select', { tabId, args: { ref } });
   await holdLease('page_select');
   const resolved = await refs.resolve(id, ref);
+  // An expiry month or a card type is payment data like the number itself.
+  const verdict = assertTypeable(resolved.form ?? {});
+  if (!verdict.ok) {
+    await push({ step: 'action', tool: 'page_select', outcome: 'refused', code: ERR.SENSITIVE, message: verdict.message });
+    throw new ShellError(ERR.SENSITIVE, verdict.message.replace('Type it yourself', 'Choose it yourself'), { ref, reasons: verdict.reasons });
+  }
 
   await showAt(id, {
     x: resolved.center.x,
@@ -1819,27 +1856,10 @@ async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
     if (!Array.isArray(values) || values.length === 0) {
       throw new ShellError(ERR.BAD_ARGS, 'page_select needs a non-empty values array.');
     }
-    // Several values is a sequence of single selections on a multiple select; each is
-    // checked by the page itself, so a value that does not exist is named.
-    let last = null;
-    for (const one of values) {
-      last = await refs.inject(id, selectOption, [{ ref, documentId: null, by: 'value', wanted: one }]);
-      if (!last?.ok) break;
-    }
-    // A multiple select accumulates: each option is added, nothing is cleared, so the
-    // last outcome already reports every selected option. A single-valued select would
-    // take them one at a time and end up holding only the last, which looks like success
-    // and is not what was asked for - so that is refused.
-    outcome = last;
-    if (outcome?.ok && !outcome.multiple && values.length > 1) {
-      throw new ShellError(
-        ERR.BAD_ARGS,
-        `page_select: this select takes one value, not ${values.length}; send value instead of values.`,
-        { ref, multiple: false },
-      );
-    }
+    // One call, all values checked before any is selected.
+    outcome = await refs.inject(id, selectOption, [{ ref, documentId: null, by: 'values', wanted: values, replace }]);
   } else {
-    outcome = await refs.inject(id, selectOption, [{ ref, documentId: null, by: by === 'index' ? 'index' : by, wanted: by === 'index' ? index : by === 'label' ? label : value }]);
+    outcome = await refs.inject(id, selectOption, [{ ref, documentId: null, by: by === 'index' ? 'index' : by, wanted: by === 'index' ? index : by === 'label' ? label : value, replace }]);
   }
 
   if (!outcome?.ok) {
@@ -1858,6 +1878,7 @@ async function pageSelect({ tabId, ref, value, label, values, index } = {}) {
       'ambiguous-label': 'more than one option has that label; use value or index',
       'not-multiple': 'this select takes one value, not several',
       'not-a-select': 'that element is not a select',
+      'select-disabled': 'the select is disabled',
       'stale-ref': 'the ref is stale; take a new snapshot',
       'detached': 'the element left the document',
     };
@@ -1906,9 +1927,22 @@ async function pageDrag({ tabId, points, stepDelayMs = 9 } = {}) {
   const { id } = await action('page_drag', { tabId, args: { points: points.length } });
   await holdLease('page_drag');
 
+  // A press on a draggable element starts an HTML5 drag, which needs the drag path.
+  const startsHtml5 = await refs
+    .inject(id, ({ x, y }) => {
+      const dom = globalThis.__casDom;
+      let el = dom?.elementFromPointDeep ? dom.elementFromPointDeep(document, x, y) : document.elementFromPoint(x, y);
+      for (; el && el.nodeType === 1; el = el.parentElement ?? el.getRootNode?.()?.host ?? null) {
+        if (el.draggable && el.getAttribute('draggable') === 'true') return true;
+      }
+      return false;
+    }, [{ x: points[0].x, y: points[0].y }])
+    .catch(() => false);
+
   const result = await withAction(id, () =>
     input.drag(id, points, {
       stepDelayMs,
+      html5: Boolean(startsHtml5),
       onPoint: async (p) => {
         await showAt(id, {
           x: p.x,
@@ -2040,13 +2074,13 @@ async function pageFind({ tabId, query, role, limit = 20, includeHidden = false 
 }
 
 /** Readable page text; never reads field values. */
-async function pageGetText({ tabId, maxChars = 20000, offset = 0, scope = 'main' } = {}) {
+async function pageGetText({ tabId, maxChars = 20000, offset = 0, scope = 'main', expectHash } = {}) {
   const started = Date.now();
   const { id } = await action('page_get_text', { tabId, args: { maxChars, offset, scope } });
   // Read before the text so a navigation between two paged calls shows up as a
   // changed documentId rather than as text that silently stops making sense.
   const documentId = await refs.currentDocumentId(id);
-  const result = await refs.inject(id, readPageText, [{ maxChars, offset, scope }]);
+  const result = await refs.inject(id, readPageText, [{ maxChars, offset, scope, expectHash: expectHash ?? null }]);
   await logOk('page_get_text', { tabId: id, offset, scope }, started, {
     chars: result.text.length,
     truncated: result.truncated,
@@ -2117,7 +2151,7 @@ async function groupUpdate({ tabId, title, color, collapsed } = {}) {
  * ask the user after the fact. The user is asked *before*, at arming time, which
  * is also the more honest order - they approve an intention, not a fait accompli.
  */
-async function pageDialog({ tabId, action = 'status', accept, promptText } = {}) {
+async function pageDialog({ tabId, action = 'status', accept, promptText, kind } = {}) {
   const started = Date.now();
   if (!['status', 'arm', 'disarm'].includes(action)) {
     throw new ShellError(
@@ -2143,6 +2177,9 @@ async function pageDialog({ tabId, action = 'status', accept, promptText } = {})
   if (typeof accept !== 'boolean') {
     throw new ShellError(ERR.BAD_ARGS, 'page_dialog arm needs accept: true or false');
   }
+  if (kind !== undefined && !['alert', 'confirm', 'prompt', 'beforeunload'].includes(kind)) {
+    throw new ShellError(ERR.BAD_ARGS, `page_dialog kind must be alert, confirm, prompt or beforeunload; got ${JSON.stringify(kind)}.`);
+  }
 
   // Accepting a page's confirmation is submit-shaped: it is how a page deletes,
   // sends, or leaves with unsaved work.
@@ -2150,7 +2187,10 @@ async function pageDialog({ tabId, action = 'status', accept, promptText } = {})
     const answer = await requestConfirm({
       tabId: id,
       kind: 'dialog-arm-accept',
-      summary: 'Accept the next confirmation dialog this page shows',
+      summary:
+        kind === 'beforeunload'
+          ? 'Leave this page even if it warns about unsaved changes'
+          : `Accept the next ${kind ?? (typeof promptText === 'string' ? 'prompt' : 'confirm')} dialog this page shows`,
     });
     if (!answer.allowed) {
       await push({
@@ -2164,7 +2204,7 @@ async function pageDialog({ tabId, action = 'status', accept, promptText } = {})
     }
   }
 
-  const result = await dialog.arm(id, { accept, promptText });
+  const result = await dialog.arm(id, { accept, promptText, kind });
   await logOk('page_dialog', { tabId: id, action }, started);
   return { tabId: id, ...result };
 }

@@ -1,4 +1,4 @@
-// Clipboard, through the page rather than through the panel.
+// Clipboard, through the page's document rather than through the panel.
 //
 // The panel already writes to the clipboard for its install command, but that is the
 // panel's clipboard and it is write-only. An agent needs both directions, and it needs them
@@ -15,17 +15,39 @@ import { ERR, ShellError } from './const.js';
 
 const MAX_TEXT = 100_000;
 
-/** Read the page's clipboard. Wrapped, because it is data from outside the agent. */
-export async function readClipboard(sendCommand, tabId) {
-  const result = await sendCommand(tabId, 'Runtime.evaluate', {
-    expression: `navigator.clipboard.readText().then(
-      (text) => ({ ok: true, text }),
-      (err) => ({ ok: false, reason: String(err && err.name || err) })
-    )`,
+/**
+ * Run a clipboard expression where the page cannot watch it.
+ *
+ * It used to run in the page's own world, so a page that replaced
+ * navigator.clipboard.readText or Promise.prototype.then saw every byte the agent
+ * read or wrote. An isolated world has its own copies of those objects: a page's
+ * hooks do not reach it. CDP evaluation keeps userGesture, which the clipboard needs.
+ * (An offscreen document would need the clipboardRead permission, a new install
+ * warning, for the same result.)
+ */
+async function evaluateIsolated(sendCommand, tabId, expression) {
+  const tree = await sendCommand(tabId, 'Page.getFrameTree', {});
+  const frameId = tree?.frameTree?.frame?.id;
+  const world = await sendCommand(tabId, 'Page.createIsolatedWorld', { frameId, worldName: 'cas-clipboard' });
+  return sendCommand(tabId, 'Runtime.evaluate', {
+    expression,
+    contextId: world.executionContextId,
     awaitPromise: true,
     returnByValue: true,
     userGesture: true,
   });
+}
+
+/** Read the page's clipboard. Wrapped, because it is data from outside the agent. */
+export async function readClipboard(sendCommand, tabId) {
+  const result = await evaluateIsolated(
+    sendCommand,
+    tabId,
+    `navigator.clipboard.readText().then(
+      (text) => ({ ok: true, text }),
+      (err) => ({ ok: false, reason: String(err && err.name || err) })
+    )`,
+  );
 
   const value = result?.result?.value;
   if (!value?.ok) {
@@ -57,15 +79,14 @@ export async function writeClipboard(sendCommand, tabId, text) {
     );
   }
 
-  const result = await sendCommand(tabId, 'Runtime.evaluate', {
-    expression: `navigator.clipboard.writeText(${JSON.stringify(text)}).then(
+  const result = await evaluateIsolated(
+    sendCommand,
+    tabId,
+    `navigator.clipboard.writeText(${JSON.stringify(text)}).then(
       () => ({ ok: true }),
       (err) => ({ ok: false, reason: String(err && err.name || err) })
     )`,
-    awaitPromise: true,
-    returnByValue: true,
-    userGesture: true,
-  });
+  );
 
   const value = result?.result?.value;
   if (!value?.ok) {

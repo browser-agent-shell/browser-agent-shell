@@ -95,7 +95,7 @@ export function pending(tabId) {
   return {
     open: Boolean(entry),
     ...(entry ? { kind: entry.kind, message: entry.message, defaultPrompt: entry.defaultPrompt, at: entry.at } : {}),
-    armed: intent ? { accept: intent.accept, hasPromptText: typeof intent.promptText === 'string' } : null,
+    armed: intent ? { kind: intent.kind, accept: intent.accept, hasPromptText: typeof intent.promptText === 'string' } : null,
     // The agent has to be able to see that its confirm silently failed.
     recentAutoDismissals: recent.filter((r) => r.answer === 'auto-dismissed').length,
     recent: recent.slice(-3),
@@ -119,13 +119,16 @@ export async function arm(tabId, intent) {
   }
   const entry = {
     id: `d${Date.now().toString(36)}`,
+    // The one kind of dialog this intent answers. Arming for a confirm used to also
+    // accept a "leave this page?" prompt, which discards unsaved work.
+    kind: intent.kind ?? (typeof intent.promptText === 'string' ? 'prompt' : 'confirm'),
     accept: Boolean(intent.accept),
     ...(typeof intent.promptText === 'string' ? { promptText: intent.promptText } : {}),
     at: Date.now(),
   };
   armed.set(tabId, entry);
-  await push({ step: 'dialog-armed', tabId, accept: entry.accept, hasPromptText: 'promptText' in entry });
-  return { tabId, armed: { accept: entry.accept, hasPromptText: 'promptText' in entry } };
+  await push({ step: 'dialog-armed', tabId, kind: entry.kind, accept: entry.accept, hasPromptText: 'promptText' in entry });
+  return { tabId, armed: { kind: entry.kind, accept: entry.accept, hasPromptText: 'promptText' in entry } };
 }
 
 function armedIntent(tabId) {
@@ -157,7 +160,10 @@ export function onOpening(tabId, params) {
   };
   open.set(tabId, entry);
 
-  const intent = armedIntent(tabId);
+  const armedFor = armedIntent(tabId);
+  // Only a dialog of the armed kind is answered; any other is left to Chrome's
+  // default (dismiss) and the intent stays armed for the dialog it was meant for.
+  const intent = armedFor && armedFor.kind === kind ? armedFor : null;
   // Fire the answer immediately - no await, no queue.
   const answerPromise = intent
     ? answerNow(tabId, {

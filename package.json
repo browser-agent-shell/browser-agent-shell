@@ -33,6 +33,7 @@
     "test:input-truth": "node --test tests/e2e/input-truth.spec.mjs",
     "test:element-model": "node --test tests/e2e/element-model.spec.mjs",
     "test:guards": "node --test tests/e2e/guards.spec.mjs",
+    "test:tool-fixes": "node --test tests/e2e/tool-fixes.spec.mjs tests/e2e/auth-origin.spec.mjs",
     "test:stable": "CODEWHALE_CHROME=stable node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "test:gates": "node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "daemon": "node daemon/mcp/server.mjs",

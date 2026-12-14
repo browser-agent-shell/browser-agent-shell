@@ -78,6 +78,8 @@ const SPECS = [
   './input-truth.spec.mjs',
   './element-model.spec.mjs',
   './guards.spec.mjs',
+  './tool-fixes.spec.mjs',
+  './auth-origin.spec.mjs',
 ];
 
 for (const spec of SPECS) {

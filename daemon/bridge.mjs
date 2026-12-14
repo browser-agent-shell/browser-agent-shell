@@ -42,6 +42,7 @@ import { fileURLToPath } from 'node:url';
 
 import { getTool, isReadTool, validateArgs } from '../shared/mcp-tools.mjs';
 import * as auditModule from './audit.mjs';
+import { resolveUploadPaths } from './file-paths.mjs';
 import * as pairing from './pairing.mjs';
 import * as policyModule from './policy.mjs';
 
@@ -419,6 +420,16 @@ export async function createBridge({
       await safeAudit({ tool, args, outcome: 'refused', code: verdict.code, ms: Date.now() - started });
       return { ok: false, code: verdict.code, message: verdict.message };
     }
+
+    // Symlinks are followed here, so the extension's deny list judges the file the
+    // page would actually read.
+    const real = await resolveUploadPaths(tool, args);
+    if (!real.ok) {
+      stats.refusals += 1;
+      await safeAudit({ tool, args, outcome: 'refused', code: real.code, ms: Date.now() - started });
+      return { ok: false, code: real.code, message: real.message };
+    }
+    args = real.args;
 
     const outcome = await enqueue(tool, args, { signal });
     const ms = Date.now() - started;

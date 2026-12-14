@@ -33,7 +33,21 @@ const UPLOAD_DENY = [
   '/library/keychains/',
   '/.netrc',
   '/.git-credentials',
+  '/.npmrc',
+  '/.pypirc',
+  '/.config/gh/',
+  '/.envrc',
+  '/.password-store/',
+  // Browser profiles: cookies, saved passwords and session tokens.
+  '/library/application support/google/chrome/',
+  '/library/application support/chromium/',
+  '/.config/google-chrome/',
+  '/.config/chromium/',
+  '/appdata/local/google/chrome/user data/',
 ];
+
+/** Key and certificate files, whatever directory they sit in. */
+const KEY_FILE = /\.(pem|key|p12|pfx)$/;
 
 /** A private key file, whatever directory it sits in. */
 const PRIVATE_KEY = /(^|\/)id_(rsa|dsa|ecdsa|ed25519)$/;
@@ -52,6 +66,7 @@ export function uploadRefusal(filePath) {
     return { code: 'private-key', detail: 'id_rsa / id_ed25519 and friends', phrase: 'a private key' };
   }
   if (ENV_FILE.test(normalized)) return { code: 'env-file', detail: '.env', phrase: 'an environment file' };
+  if (KEY_FILE.test(normalized)) return { code: 'private-key', detail: '.pem / .key / .p12', phrase: 'a key file' };
   return null;
 }
 
