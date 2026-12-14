@@ -30,6 +30,8 @@
     "test:ux": "node --test tests/e2e/browser-ux.spec.mjs",
     "test:policy": "node --test tests/e2e/policy.spec.mjs",
     "test:truthful": "node --test tests/e2e/truthful.spec.mjs",
+    "test:input-truth": "node --test tests/e2e/input-truth.spec.mjs",
+    "test:element-model": "node --test tests/e2e/element-model.spec.mjs",
     "test:stable": "CODEWHALE_CHROME=stable node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "test:gates": "node --test --test-concurrency=1 tests/e2e/gates.mjs",
     "daemon": "node daemon/mcp/server.mjs",

@@ -2,6 +2,7 @@
 phase: 04
 name: element-model
 title: Mô hình element dùng chung — tên, role, shadow DOM, iframe, thứ tự đọc
+status: done
 priority: P1
 depends_on: [02]
 files_owned:
@@ -93,3 +94,23 @@ Hàm inject bằng `executeScript` phải tự chứa. Hai cách:
 - Thêm bước build cho hàm inject: e2e đang load `extension/` trực tiếp. Nếu dùng (b), hàm sinh ra
   phải được commit, hoặc harness phải chạy build trước. Đề xuất commit file sinh ra, kèm unit test
   kiểm nó khớp với nguồn.
+
+## Kết quả (2026-12-14)
+
+- `extension/src/dom-common.js` là mô hình element dùng chung: `accessibleName`, `roleOf` (role
+  ngầm định theo HTML-AAM), `textOf` (bỏ qua field), `fieldLabel`, `walkComposed` (light DOM, shadow
+  root mở và đóng, iframe cùng origin), `elementFromPointDeep`, `containsComposed`, `scrollState`.
+  `refs.inject` nạp file này vào isolated world trước mỗi hàm inject, nên không cần bước build.
+- Snapshot: thứ tự document, câu inline thành một dòng, không có dòng option của select, giới hạn
+  node và thời gian kiểm tra ở từng con, shadow root đóng trên mọi host.
+- Find, hit test, cursor: tên lấy từ mô hình chung, không còn nội dung đã gõ; find duyệt composed
+  tree và tìm theo role trên mọi element. Click xuyên shadow root; ref trong iframe dưới màn hình
+  được cuộn tới và đo lại offset.
+- Xác minh cuộn chỉ xét scroll container thật (overflow auto/scroll), xuyên shadow root, không giới
+  hạn 60, chờ 3 frame cho wheel.
+- `fieldLabel` là quy tắc label duy nhất cho facts nhạy cảm (snapshot, resolveRef, focusedField,
+  find), có thêm `aria-describedby`. Đây là phần gộp facts còn nợ của phase 02.
+- Gate: `tests/e2e/element-model.spec.mjs` (8 gate, cả 8 đỏ trên code cũ), gates 157/157.
+- **Lệch so với plan:** dùng file nạp vào isolated world thay cho phương án (b) sinh code bằng
+  `scripts/build.mjs`. Cờ `hidden`/`sensitive` của find (phase 03) nằm chung commit này vì cùng
+  chỗ sửa trong `find.js`.

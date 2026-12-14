@@ -31,51 +31,31 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
 
   const INTERACTIVE_SELECTOR =
     'a[href],button,input,select,textarea,summary,label,[role],[tabindex],[onclick],[contenteditable="true"]';
-  const candidates = document.querySelectorAll(INTERACTIVE_SELECTOR);
 
-  function name(el) {
-    const aria = el.getAttribute?.('aria-label');
-    if (aria) return aria.trim();
-    const labelledBy = el.getAttribute?.('aria-labelledby');
-    if (labelledBy) {
-      const labelEl = document.getElementById(labelledBy.split(/\s+/)[0]);
-      if (labelEl) return (labelEl.textContent ?? '').trim();
-    }
-    if (el.labels && el.labels.length) return (el.labels[0].textContent ?? '').trim();
-    const attrs = ['alt', 'placeholder', 'title'];
-    for (const a of attrs) {
-      const v = el.getAttribute?.(a);
-      if (v) return v.trim();
-    }
-    // Submit-like inputs use their value as the label; other inputs must not.
-    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes((el.type || '').toLowerCase())) {
-      return String(el.value ?? '').trim();
-    }
-    return (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-  }
+  // Name and role from the shared element model (dom-common.js, loaded by refs.inject).
+  const dom = globalThis.__casDom;
+  if (!dom) return { error: 'element-model-not-loaded', results: [] };
+  const name = (el) => dom.accessibleName(el, 300);
+  const roleOf = (el) => dom.roleOf(el);
 
-  function roleOf(el) {
-    const explicit = el.getAttribute?.('role');
-    if (explicit) return explicit.toLowerCase();
-    const tag = el.tagName.toLowerCase();
-    if (tag === 'a') return 'link';
-    if (tag === 'button') return 'button';
-    if (tag === 'input') {
-      const t = (el.type || 'text').toLowerCase();
-      if (['button', 'submit', 'reset', 'image'].includes(t)) return 'button';
-      if (t === 'checkbox' || t === 'radio') return t;
-      if (t === 'search') return 'searchbox';
-      return 'textbox';
+  // Candidates from the composed tree: light DOM, open and closed shadow roots and
+  // same-origin iframes, each with its frame's offset so boxes are top-viewport
+  // coordinates. A role search looks at every element, so role:"heading" finds h1-h6.
+  const candidates = [];
+  const offsets = new Map();
+  dom.walkComposed(document.documentElement, (el, off) => {
+    if (el.id === '__agent_shell_overlay') return true;
+    if (el.matches(INTERACTIVE_SELECTOR) || (wantRole && roleOf(el) === wantRole)) {
+      candidates.push(el);
+      if (off.x || off.y) offsets.set(el, off);
     }
-    if (tag === 'textarea') return 'textbox';
-    if (tag === 'select') return 'combobox';
-    return tag;
-  }
+    return true;
+  });
 
   function visible(el) {
     const r = el.getBoundingClientRect();
     if (r.width === 0 || r.height === 0) return false;
-    const cs = getComputedStyle(el);
+    const cs = (el.ownerDocument.defaultView ?? window).getComputedStyle(el);
     if (cs.visibility === 'hidden' || cs.display === 'none' || Number(cs.opacity) === 0) return false;
 
     // The `visually-hidden` idiom: a real but deliberately unusable box - 1×1,
@@ -124,19 +104,42 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
     all.push({ el, name: n, display: raw, role: r });
   }
 
+  // One result row. `form` carries the facts the worker's sensitive predicate needs;
+  // the worker turns it into a `sensitive` flag and drops it.
+  const row = ({ el, display: n, role: r }, matchedBy) => {
+    const box = el.getBoundingClientRect();
+    const off = offsets.get(el) ?? { x: 0, y: 0 };
+    const tag = el.tagName.toLowerCase();
+    const isField = ['input', 'textarea', 'select'].includes(tag) || el.isContentEditable;
+    return {
+      ref: store.byEl.get(el) ?? assignRef(el),
+      role: r,
+      name: n.slice(0, 120),
+      matchedBy,
+      box: { x: +(box.x + off.x).toFixed(2), y: +(box.y + off.y).toFixed(2), w: +box.width.toFixed(2), h: +box.height.toFixed(2) },
+      ...(includeHidden && !visible(el) ? { hidden: true } : {}),
+      ...(isField
+        ? {
+            form: {
+              tag,
+              type: el.getAttribute('type'),
+              autocomplete: el.getAttribute('autocomplete'),
+              name: el.getAttribute('name'),
+              id: el.id || null,
+              placeholder: el.getAttribute('placeholder'),
+              ariaLabel: el.getAttribute('aria-label'),
+              inputMode: el.getAttribute('inputmode'),
+              label: dom.fieldLabel(el),
+            },
+          }
+        : {}),
+    };
+  };
+
   if (!needle) {
     // Role-only search.
     return {
-      results: all.slice(0, limit).map(({ el, display: n, role: r }) => {
-        const box = el.getBoundingClientRect();
-        return {
-          ref: store.byEl.get(el) ?? assignRef(el),
-          role: r,
-          name: n.slice(0, 120),
-          matchedBy: 'role',
-          box: { x: +box.x.toFixed(2), y: +box.y.toFixed(2), w: +box.width.toFixed(2), h: +box.height.toFixed(2) },
-        };
-      }),
+      results: all.slice(0, limit).map((c) => row(c, 'role')),
       matchedBy: 'role',
       total: all.length,
       returned: Math.min(all.length, limit),
@@ -150,16 +153,7 @@ export function findElements({ query = '', role = '', limit = 20, includeHidden 
       matchedBy: tier,
       total: hits.length,
       returned: Math.min(hits.length, limit),
-      results: hits.slice(0, limit).map(({ el, display: n, role: r }) => {
-        const box = el.getBoundingClientRect();
-        return {
-          ref: store.byEl.get(el) ?? assignRef(el),
-          role: r,
-          name: n.slice(0, 120),
-          matchedBy: tier,
-          box: { x: +box.x.toFixed(2), y: +box.y.toFixed(2), w: +box.width.toFixed(2), h: +box.height.toFixed(2) },
-        };
-      }),
+      results: hits.slice(0, limit).map((c) => row(c, tier)),
     };
   }
 
@@ -232,6 +226,10 @@ export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetM
   }
 
   function labelOf(el) {
+    // A button-type input shows its value: that is its visible label, not data.
+    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes((el.type || '').toLowerCase())) {
+      return `${el.value || (el.type === 'reset' ? 'Reset' : 'Submit')}`.trim();
+    }
     const label = el.getAttribute('aria-label') ?? el.getAttribute('placeholder') ?? '';
     return label.trim();
   }
@@ -241,8 +239,8 @@ export function pageText({ maxChars = 20000, offset = 0, scope = 'main', budgetM
       counts.openShadowRoots += 1;
       return el.shadowRoot;
     }
-    if (!el.tagName.includes('-')) return null;
     // A closed root: the page cannot see it, the extension's isolated world can.
+    // Any element can host one, not only custom elements.
     let closed = null;
     try {
       closed = globalThis.chrome?.dom?.openOrClosedShadowRoot?.(el) ?? null;

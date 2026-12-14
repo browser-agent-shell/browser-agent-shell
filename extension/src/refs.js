@@ -20,6 +20,11 @@ export async function currentDocumentId(tabId) {
 }
 
 export async function inject(tabId, func, args, world = 'ISOLATED') {
+  // The shared element model (name, role, composed-tree walk) the injected functions
+  // use. It defines a global in the isolated world, so it is loaded only there.
+  if (world === 'ISOLATED') {
+    await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['src/dom-common.js'] });
+  }
   const [result] = await chrome.scripting.executeScript({
     target: { tabId, frameIds: [0] },
     func,

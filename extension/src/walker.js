@@ -96,71 +96,19 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     return one.length > max ? `${one.slice(0, max - 1)}…` : one;
   }
 
-  function accessibleName(el) {
-    const aria = el.getAttribute?.('aria-label');
-    if (aria) return truncate(aria);
-    const labelledBy = el.getAttribute?.('aria-labelledby');
-    if (labelledBy) {
-      const labelEl = el.ownerDocument.getElementById(labelledBy.split(/\s+/)[0]);
-      if (labelEl) return truncate(labelEl.textContent);
-    }
-    if (el.labels && el.labels.length) return truncate(el.labels[0].textContent);
-    const alt = el.getAttribute?.('alt');
-    if (alt) return truncate(alt);
-    const placeholder = el.getAttribute?.('placeholder');
-    if (placeholder) return truncate(placeholder);
-    if (el.tagName === 'INPUT' && ['submit', 'button', 'reset'].includes(el.type)) {
-      return truncate(el.value || 'Submit');
-    }
-    const text = el.textContent;
-    if (text && text.trim()) return truncate(text);
-    // Deliberately NOT el.value (except for submit/button above, whose value is
-    // the label). A filled password field, an autofilled card number or a
-    // pre-filled OTP would otherwise be copied into the outline, wrapped in the
-    // "untrusted page content" envelope and handed to the agent as if it were a
-    // page label. The name is the field's identity, never its contents.
-    const title = el.getAttribute?.('title');
-    return title ? truncate(title) : '';
-  }
-
-  function roleOf(el) {
-    const explicit = el.getAttribute?.('role');
-    if (explicit) return explicit;
-    const tag = el.tagName.toLowerCase();
-    // An editable region is a text field even when nobody labelled it. Measured: a
-    // bare <div contenteditable="true"> with no role and no aria-label did not appear
-    // in the outline at all, because it is neither an interactive tag nor an ARIA
-    // role - while page_type could already type into it. Older editors are exactly
-    // this shape, so the agent was blind to them.
-    if (el.isContentEditable) return 'textbox';
-    if (tag === 'a') return el.hasAttribute('href') ? 'link' : 'generic';
-    if (tag === 'button') return 'button';
-    if (tag === 'input') {
-      const t = (el.type || 'text').toLowerCase();
-      if (['button', 'submit', 'reset', 'image'].includes(t)) return 'button';
-      if (t === 'checkbox' || t === 'radio') return t;
-      if (t === 'range') return 'slider';
-      if (t === 'search') return 'searchbox';
-      return 'textbox';
-    }
-    if (tag === 'textarea') return 'textbox';
-    if (tag === 'select') return 'combobox';
-    if (/^h[1-6]$/.test(tag)) return 'heading';
-    if (tag === 'img') return 'img';
-    // A frame is a container we descend into, never an outline entry of its own.
-    if (tag === 'iframe' || tag === 'frame') return 'frame';
-    if (tag === 'li') return 'listitem';
-    if (tag === 'td' || tag === 'th') return 'cell';
-    if (tag === 'tr') return 'row';
-    if (tag === 'code' || tag === 'pre') return 'code';
-    if (tag === 'blockquote') return 'blockquote';
-    // Anything else that carries text is text. An allowlist of p/span/div made a
-    // page built from <section> or <article> elements come back with an empty
-    // outline while diagnostics reported 60 visible nodes - the same failure shape
-    // as bug B3, one level down. The walk decides what is a container (see
-    // `emitsText`); the role only labels it.
-    return 'text';
-  }
+  // Name and role come from the shared element model (dom-common.js), loaded into
+  // this world by refs.inject before this function runs.
+  const dom = globalThis.__casDom;
+  if (!dom) throw new Error('element model not loaded');
+  const accessibleName = (el) => dom.accessibleName(el);
+  const roleOf = (el) => dom.roleOf(el);
+  // Roles that may speak as text in the outline. Structural roles (list, table,
+  // navigation) used to be plain "text" and still speak when they are the innermost
+  // container of their text.
+  const TEXT_ROLES = new Set([
+    'heading', 'text', 'listitem', 'cell', 'columnheader', 'blockquote', 'code', 'img',
+    'list', 'table', 'row', 'navigation', 'main', 'generic', 'progressbar',
+  ]);
 
   /**
    * Whether this element is the *innermost* container of its text.
@@ -172,10 +120,30 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
    */
   function emitsText(el) {
     for (const child of el.children) {
-      if (child.textContent && child.textContent.trim()) return false;
+      if (!(child.textContent && child.textContent.trim())) continue;
+      // A child that is part of the sentence (inline, not a control, not a field)
+      // does not stop the parent from speaking: "Price: <b>$5</b> per month" is one
+      // line, not "$5" alone.
+      if (isInlinePhrase(child)) continue;
+      return false;
     }
     return true;
   }
+
+  function isInlinePhrase(el) {
+    if (INTERACTIVE.has(el.tagName.toLowerCase()) || dom.isField(el)) return false;
+    if (el.getAttribute?.('role') || el.hasAttribute?.('onclick')) return false;
+    let display = '';
+    try {
+      display = (el.ownerDocument.defaultView ?? window).getComputedStyle(el).display;
+    } catch {
+      return false;
+    }
+    if (display !== 'inline' && display !== 'contents') return false;
+    for (const c of el.children) if (!isInlinePhrase(c)) return false;
+    return true;
+  }
+
 
   // Facts only - the sensitive decision is made in the service worker by
   // sensitive.js, so the predicate has exactly one implementation to test.
@@ -200,6 +168,8 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
       placeholder: el.getAttribute?.('placeholder'),
       ariaLabel: el.getAttribute?.('aria-label'),
       inputMode: el.getAttribute?.('inputmode'),
+      // The visible label is often the only thing that says "CVV" or "Password".
+      label: globalThis.__casDom.fieldLabel(el),
       contentEditable: el.isContentEditable || false,
       webkitTextSecurity,
       fontFamily,
@@ -332,7 +302,12 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     }
   }
 
-  function walk(root, depth) {
+  // One sequence for interactive and text rows alike, so the outline can be put
+  // back in document order after the walk.
+  let seq = 0;
+
+  // `quiet`: an ancestor already spoke this subtree's text as one line.
+  function walk(root, depth, quiet = false) {
     if (performance.now() - started > budgetMs) {
       diag.timedOut = true;
       markTruncated('time');
@@ -360,9 +335,22 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
     }
 
     for (const child of children) {
+      // The node and time limits are hard limits: checked per child, not only on
+      // entry, so one wide container cannot run past them.
+      if (diag.truncated) return;
+      if (diag.totalNodes > maxNodes) {
+        markTruncated('nodes');
+        return;
+      }
+      if ((diag.totalNodes & 63) === 0 && performance.now() - started > budgetMs) {
+        diag.timedOut = true;
+        markTruncated('time');
+        return;
+      }
       if (child.nodeType !== 1 || child.id === '__agent_shell_overlay') continue;
       diag.totalNodes += 1;
       diag.reached = diag.totalNodes;
+      let spoke = false;
 
       if (child.getAttribute && child.getAttribute('aria-hidden') === 'true') {
         diag.skipped.ariaHidden += 1;
@@ -416,9 +404,11 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
           if (opts.truncated) item.optionsTruncated = true;
           item.multiple = Boolean(child.multiple);
         }
+        item.order = seq++;
         outline.push(item);
       } else if (
-        ['heading', 'text', 'listitem', 'cell', 'blockquote', 'code', 'img'].includes(role) &&
+        !quiet &&
+        TEXT_ROLES.has(role) &&
         vis.visible &&
         emitsText(child)
       ) {
@@ -432,8 +422,9 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
             box: boxOf(child),
             hidden: false,
             el: child,
-            order: outline.length,
+            order: seq++,
           });
+          spoke = true;
         }
       }
 
@@ -448,24 +439,23 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
       if (child.shadowRoot) {
         diag.shadowRoots.open += 1;
         walk(child.shadowRoot, depth + 1);
-      } else if (child.tagName.includes('-') || child.getAttribute?.('data-shadow')) {
-        // Closed shadow root: the page cannot see it, the extension can.
-        let closed = null;
-        try {
-          closed = chrome.dom?.openOrClosedShadowRoot?.(child) ?? null;
-        } catch {
-          closed = null;
-        }
+      } else {
+        // Closed shadow root: the page cannot see it, the extension can. Any element
+        // can host one, not only custom elements.
+        const closed = dom.shadowOf(child);
         if (closed) {
           diag.shadowRoots.closed += 1;
           walk(closed, depth + 1);
-        } else {
+        } else if (child.tagName.includes('-') && !chrome.dom?.openOrClosedShadowRoot) {
           diag.shadowRoots.unreadable += 1;
           diag.skipped.shadowClosed += 1;
         }
       }
 
-      walk(child, depth + 1);
+      // A select's options are its data (listed on the combobox row), not rows of
+      // their own: a 120-option select was 121 lines.
+      if (child.tagName === 'SELECT' || child.tagName === 'DATALIST') continue;
+      walk(child, depth + 1, quiet || spoke);
     }
   }
 
@@ -494,10 +484,12 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
       continue;
     }
     delete row.el;
-    delete row.order;
     keptText.push(row);
   }
   outline.push(...keptText);
+  // Document order: interactive rows were pushed as found, text rows after the walk.
+  outline.sort((a, b) => a.order - b.order);
+  for (const row of outline) delete row.order;
   diag.suppressedTextRows = suppressedTextRows;
   diag.shown = outline.length;
   // `reached` is the number of DOM nodes the walk entered. A page that was cut
@@ -563,7 +555,7 @@ export function resolveRef({ ref, documentId = '' } = {}) {
     return { x, y };
   }
 
-  const frameOffset = offsetToTop(el);
+  let frameOffset = offsetToTop(el);
   if (frameOffset === null) {
     return { stale: true, reason: 'cross-origin-frame' };
   }
@@ -586,7 +578,16 @@ export function resolveRef({ ref, documentId = '' } = {}) {
   // 140 px-tall frame look like it was off-screen.
   const ownWindow = el.ownerDocument?.defaultView ?? window;
   let scrolled = false;
+  // ...and against the top viewport too: a button visible inside its frame is still
+  // off-screen when the frame itself sits below the fold (measured: a same-origin
+  // iframe after a 1500 px spacer was never scrolled to, and the click was refused).
+  const outsideTop =
+    r.top + frameOffset.y < 0 ||
+    r.left + frameOffset.x < 0 ||
+    r.bottom + frameOffset.y > window.innerHeight ||
+    r.right + frameOffset.x > window.innerWidth;
   const outside =
+    outsideTop ||
     r.top < 0 ||
     r.left < 0 ||
     r.bottom > ownWindow.innerHeight ||
@@ -601,10 +602,12 @@ export function resolveRef({ ref, documentId = '' } = {}) {
       while (win && win !== window) {
         const frameEl = win.frameElement;
         if (!frameEl) break;
-        frameEl.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+        frameEl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
         win = frameEl.ownerDocument?.defaultView;
       }
       r = el.getBoundingClientRect();
+      // The frames moved, so the offset measured before the scroll is stale.
+      frameOffset = offsetToTop(el) ?? frameOffset;
       scrolled = true;
     } catch {
       /* best effort: an element in a scroller that refuses to move is reported below */
@@ -655,8 +658,8 @@ export function resolveRef({ ref, documentId = '' } = {}) {
     // success.
     inViewport: !stillOutside,
     tag: el.tagName.toLowerCase(),
-    role: el.getAttribute('role') || el.tagName.toLowerCase(),
-    name: (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 120),
+    role: globalThis.__casDom ? globalThis.__casDom.roleOf(el) : el.getAttribute('role') || el.tagName.toLowerCase(),
+    name: globalThis.__casDom ? globalThis.__casDom.accessibleName(el) : (el.getAttribute('aria-label') || '').slice(0, 120),
     box: {
       x: topX,
       y: topY,
@@ -676,6 +679,7 @@ export function resolveRef({ ref, documentId = '' } = {}) {
       placeholder: el.getAttribute?.('placeholder'),
       ariaLabel: el.getAttribute?.('aria-label'),
       inputMode: el.getAttribute?.('inputmode'),
+      label: globalThis.__casDom.fieldLabel(el),
       contentEditable: Boolean(el.isContentEditable),
       webkitTextSecurity,
       fontFamily,
@@ -735,40 +739,13 @@ export function invalidateRefs() {
  * page.
  */
 export function scrollSnapshot() {
-  // Keyed by a stable path, not by an index into a filtered list: the filtered set
-  // changes between reads, and an index-keyed comparison reported movement that had
-  // not happened.
-  const pathOf = (el) => {
-    const parts = [];
-    for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-      parts.unshift([...n.parentElement?.children ?? []].indexOf(n));
-    }
-    return parts.join('.');
-  };
-  const scrollers = [...document.querySelectorAll('*')]
-    .filter((el) => el.scrollHeight > el.clientHeight + 4 || el.scrollWidth > el.clientWidth + 4)
-    .slice(0, 60)
-    .map((el) => ({ p: pathOf(el), top: Math.round(el.scrollTop), left: Math.round(el.scrollLeft) }));
-  return { docTop: Math.round(window.scrollY), docLeft: Math.round(window.scrollX), scrollers };
+  return globalThis.__casDom.scrollState();
 }
 
 export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {}) {
-  // Self-contained: `snap` is defined here rather than called from module scope,
-  // because executeScript serialises this function and drops everything outside it.
-  const snap = () => {
-    const pathOf = (el) => {
-      const parts = [];
-      for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
-        parts.unshift([...n.parentElement?.children ?? []].indexOf(n));
-      }
-      return parts.join('.');
-    };
-    const scrollers = [...document.querySelectorAll('*')]
-      .filter((el) => el.scrollHeight > el.clientHeight + 4 || el.scrollWidth > el.clientWidth + 4)
-      .slice(0, 60)
-      .map((el) => ({ p: pathOf(el), top: Math.round(el.scrollTop), left: Math.round(el.scrollLeft) }));
-    return { docTop: Math.round(window.scrollY), docLeft: Math.round(window.scrollX), scrollers };
-  };
+  // Scroll state comes from the shared model (dom-common.js): real scroll containers
+  // only, through shadow roots and same-origin frames.
+  const snap = () => globalThis.__casDom.scrollState();
 
   const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
 
@@ -800,7 +777,11 @@ export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {})
   await frame();
   const baseline = before ?? snap();
 
-  // 1. What did the wheel the caller dispatched actually achieve?
+  // 1. What did the wheel the caller dispatched actually achieve? A wheel scroll is
+  //    applied over a few frames (smooth scrolling), so give it three to land.
+  await frame();
+  await frame();
+  await frame();
   const afterWheel = snap();
   const fromWheel = compare(baseline, afterWheel);
   if (fromWheel) {
@@ -809,20 +790,11 @@ export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {})
 
   // 2. Nothing visible from the wheel. Try the nearest scrollable ancestor, then the
   //    window, and say plainly that this was not a wheel.
-  let target = null;
-  try {
-    target = document.elementFromPoint(x, y);
-  } catch {
-    target = null;
-  }
   let scroller = null;
-  for (let node = target; node && node !== document.body; node = node.parentElement) {
-    const cs = getComputedStyle(node);
-    if (/(auto|scroll|overlay)/.test(`${cs.overflowY}${cs.overflowX}`) &&
-        (node.scrollHeight > node.clientHeight + 4 || node.scrollWidth > node.clientWidth + 4)) {
-      scroller = node;
-      break;
-    }
+  try {
+    scroller = globalThis.__casDom.scrollerAt(x, y);
+  } catch {
+    scroller = null;
   }
 
   // Two different situations, and they must not be conflated:
@@ -1199,9 +1171,13 @@ export function hitTarget({ ref, documentId }) {
   if (!target) return { ok: false, reason: 'collected' };
   if (!target.isConnected) return { ok: false, reason: 'detached' };
 
+  // Shared element model (dom-common.js): names never carry typed text, and the hit
+  // test goes through shadow roots instead of stopping at their host.
+  const dom = globalThis.__casDom;
+  if (!dom) return { ok: false, reason: 'element-model-not-loaded' };
   const describe = (el) => (el ? {
     tag: el.tagName ? el.tagName.toLowerCase() : null,
-    name: (el.getAttribute?.('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    name: dom.accessibleName(el, 80),
     id: el.id || null,
   } : null);
 
@@ -1239,7 +1215,7 @@ export function hitTarget({ ref, documentId }) {
     for (const [fx, fy] of fractions) {
       const x = l + (rr - l) * fx;
       const y = t + (b - t) * fy;
-      const hit = doc.elementFromPoint(x, y);
+      const hit = dom.elementFromPointDeep(doc, x, y);
       if (!hit) continue;
       if (reaches(hit, target)) return { found: { x, y, hit: describe(hit) }, blocked, empty: false };
       if (!blocked) blocked = { x, y, hit: describe(hit) };
@@ -1312,13 +1288,14 @@ export function hitTarget({ ref, documentId }) {
   }
 
   function reaches(candidate, node) {
-    if (candidate === node || node.contains(candidate)) return true;
+    // Composed containment: a hit inside the target's shadow tree is the target.
+    if (candidate === node || dom.containsComposed(node, candidate)) return true;
     // An ancestor receiving the point is the same control in practice: a padded wrapper can be
-    // the topmost node while the click bubbles into it.
-    let up = node.parentElement;
+    // the topmost node while the click bubbles into it. Upward through shadow hosts too.
+    let up = node.parentNode ?? null;
     for (let depth = 0; up && depth < 6; depth += 1) {
       if (up === candidate) return true;
-      up = up.parentElement;
+      up = up.parentNode ?? up.host ?? null;
     }
     return false;
   }
@@ -1328,14 +1305,16 @@ export function hitTest({ x, y }) {
   if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) {
     return { hit: false, reason: 'outside-viewport' };
   }
-  const el = document.elementFromPoint(x, y);
+  const dom = globalThis.__casDom;
+  const el = dom ? dom.elementFromPointDeep(document, x, y) : document.elementFromPoint(x, y);
   if (!el) return { hit: false, reason: 'nothing-at-point' };
   const box = el.getBoundingClientRect();
   return {
     hit: true,
     tag: el.tagName.toLowerCase(),
     id: el.id || null,
-    name: (el.getAttribute?.('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+    // Never textContent: under the cursor may be a field a person is typing into.
+    name: dom ? dom.accessibleName(el, 80) : (el.getAttribute?.('aria-label') || '').slice(0, 80),
     box: { x: +box.x.toFixed(1), y: +box.y.toFixed(1), w: +box.width.toFixed(1), h: +box.height.toFixed(1) },
   };
 }
