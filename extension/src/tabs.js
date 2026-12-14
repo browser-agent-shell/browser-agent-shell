@@ -4,20 +4,16 @@
 // is the one irreversible action in the tool surface, so it is refused unless the
 // tab is owned - the check lives here, not in the caller.
 
-import { ERR, ShellError, STORAGE } from './const.js';
+import { ERR, ShellError } from './const.js';
+import { readSession, updateSession } from './session-store.js';
 import { push } from './log.js';
+import { forgetApprovals } from './policy.js';
 import { domainOf, groupForDomain } from './groups.js';
 
-async function session() {
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  return got[STORAGE.SESSION] ?? {};
-}
+const session = readSession;
 
 async function patch(update) {
-  const current = await session();
-  const next = { ...current, ...update };
-  await chrome.storage.session.set({ [STORAGE.SESSION]: next });
-  return next;
+  return updateSession(update);
 }
 
 export async function getTarget() {
@@ -25,20 +21,48 @@ export async function getTarget() {
   return state.target ?? null;
 }
 
-export async function setTarget(tabId) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (!tab) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.', { tabId });
-  const owned = await isOwned(tabId);
-  const target = {
-    tabId,
+/** What the panel shows for a target tab, read from the tab as it is now. */
+async function describeTarget(tab) {
+  const state = await session();
+  const group = tab.groupId >= 0 ? await chrome.tabGroups.get(tab.groupId).catch(() => null) : null;
+  return {
+    tabId: tab.id,
     url: tab.url,
     title: tab.title,
     windowId: tab.windowId,
     groupId: tab.groupId,
-    owned,
-    at: Date.now(),
+    groupTitle: group ? group.title || null : null,
+    // A group the agent created, as opposed to one the person made.
+    agentGroup: tab.groupId >= 0 && Boolean(state.groups?.[String(tab.groupId)]),
+    owned: Boolean(state.owned?.[String(tab.id)]?.owned),
   };
+}
+
+/**
+ * Re-read the target tab after it changed (moved between groups, navigated,
+ * retitled, or its group was renamed). The target used to be a snapshot from the
+ * moment it was chosen, so the panel kept showing a group the tab had left.
+ */
+export async function refreshTarget(tabId) {
+  const current = (await session()).target;
+  if (!current?.tabId || (tabId !== undefined && current.tabId !== tabId)) return null;
+  const tab = await chrome.tabs.get(current.tabId).catch(() => null);
+  if (!tab) return null;
+  const target = { ...current, ...(await describeTarget(tab)) };
+  await updateSession((state) => (state.target?.tabId === target.tabId ? { target } : {}));
+  return target;
+}
+
+export async function setTarget(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.', { tabId });
+  const target = { ...(await describeTarget(tab)), at: Date.now() };
+  const previous = (await session()).target;
   await patch({ target });
+  if (previous?.tabId && previous.tabId !== tabId) {
+    // An approval given for one tab is not an approval for the next one.
+    forgetApprovals(previous.tabId);
+  }
   await push({ step: 'target', tabId, url: tab.url, title: tab.title });
   return target;
 }
@@ -65,14 +89,18 @@ export async function resolveTargetTab(explicit) {
     const alive = await chrome.tabs.get(target.tabId).catch(() => null);
     if (alive) return target.tabId;
   }
-  throw new ShellError(ERR.NO_TARGET, 'No target tab. Pick one with tabs_select.');
+  throw new ShellError(
+    ERR.NO_TARGET,
+    'No target tab. Pass tabId from tabs_list, or open one with tabs_create (which becomes the target).',
+  );
 }
 
 export async function markOwned(tabId) {
-  const state = await session();
-  const owned = { ...(state.owned ?? {}), [String(tabId)]: { owned: true, createdAt: Date.now() } };
-  await patch({ owned });
-  return owned[String(tabId)];
+  // Read and write inside one update, so a concurrent update cannot drop this tab.
+  const next = await updateSession((state) => ({
+    owned: { ...(state.owned ?? {}), [String(tabId)]: { owned: true, createdAt: Date.now() } },
+  }));
+  return next.owned[String(tabId)];
 }
 
 export async function isOwned(tabId) {
@@ -102,16 +130,19 @@ export async function listTabs() {
 }
 
 /** Open a background tab that belongs to the task, and group it by domain. */
-export async function createTab({ url, group = true, active = false } = {}) {
+export async function createTab({ url, group = true, active = false, newWindow = false } = {}) {
   if (!url) throw new ShellError(ERR.BAD_ARGS, 'tabs_create needs a url');
-  const tab = await chrome.tabs.create({ url, active });
+  // A window of its own is what resize_window needs: every tab in it is the agent's.
+  const tab = newWindow
+    ? (await chrome.windows.create({ url, focused: Boolean(active) })).tabs[0]
+    : await chrome.tabs.create({ url, active });
   await markOwned(tab.id);
   let grouped = null;
   if (group && /^https?:|^file:/.test(url)) {
     grouped = await groupForDomain(tab.id).catch(() => null);
   }
   await push({ step: 'tab-created', tabId: tab.id, url, owned: true, groupId: grouped?.groupId ?? null });
-  return { tabId: tab.id, url, owned: true, groupId: grouped?.groupId ?? null };
+  return { tabId: tab.id, windowId: tab.windowId, url, owned: true, groupId: grouped?.groupId ?? null, newWindow: Boolean(newWindow) };
 }
 
 /** Close a tab - owned tabs only, no exceptions. */

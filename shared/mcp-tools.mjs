@@ -30,7 +30,8 @@ const TAB_ID = {
   type: 'integer',
   minimum: 1,
   description:
-    'Target tab id from tabs_list. Omit to use the tab currently selected for the agent.',
+    'Target tab id from tabs_list. Omit to use the target: the tab the person chose in the panel, '
+    + 'or the last tab opened with tabs_create. With no target, the call fails with NO_TARGET.',
 };
 
 const MODIFIERS = {
@@ -67,10 +68,19 @@ export const TOOLS = [
     group: 'read',
     title: 'List tabs',
     description:
-      'List open tabs with id, title, url, whether the tab is agent-owned and its agent tab group. ' +
-      'Start here: every other tool takes one of these ids.',
+      'List tabs with id, title, url, owned, granted, paused, dialogPending and the tab group. By '
+      + 'default only the agent\u2019s tabs and the tab the person chose (scope "agent"); "window" lists '
+      + 'the target\u2019s window and "all" every tab. Tabs the agent did not open show no query or '
+      + 'fragment, and tabs on origins that are not granted show only the origin. Start here: every '
+      + 'other tool takes one of these ids.',
     annotations: READ,
-    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        scope: { type: 'string', enum: ['agent', 'window', 'all'], default: 'agent', description: 'Which tabs to list.' },
+      },
+      additionalProperties: false,
+    },
   },
   {
     name: 'page_snapshot',
@@ -203,7 +213,9 @@ export const TOOLS = [
     description:
       'Click an element ref or a viewport coordinate, through trusted browser input. Pass exactly ' +
       'one of ref or {x, y}. The daemon draws the agent cursor on the target before clicking; ' +
-      'clicks that look like submit/send/pay/delete ask the user to confirm in the panel.',
+      'when the person\u2019s policy asks for it, clicks that look like submit/send/pay/delete wait for '
+      + 'their confirmation in the panel; the default policy runs them without asking. The result\u2019s '
+      + 'confirmed field says which happened.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
@@ -229,7 +241,7 @@ export const TOOLS = [
       'with SENSITIVE_FIELD - the user types those, always. The check runs again on the element that '
       + 'has focus after the click; focus on a different element is refused with FOCUS_MISMATCH. '
       + 'valueMatches reports whether the field holds the text afterwards. A person taking over stops '
-      + 'the typing (LEASE_LOST). submit:true asks for a separate confirmation when the policy says to. '
+      + 'the typing (LEASE_LOST). submit:true waits for confirmation in the panel only when the person\u2019s policy requires it. '
       + 'Typed text is never written to the audit log.',
     annotations: ACT,
     inputSchema: {
@@ -428,7 +440,7 @@ export const TOOLS = [
       'JS dialog about 13 ms after opening it, so there is no time to ask afterwards: arm first, ' +
       'then do the action that triggers it. With nothing armed, a confirm() is auto-dismissed and ' +
       'returns false - status reports that, so a silently-failed confirm is visible instead of ' +
-      'looking like success. Arming accept=true needs the user to confirm first.',
+      'looking like success. Arming accept=true waits for the person\u2019s confirmation when their policy asks for it.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
@@ -549,8 +561,8 @@ export const TOOLS = [
     description:
       'Run up to 50 action tools in order. Action tools only (no snapshots or tab management). ' +
       'The lease is checked between steps, so a person touching the page stops the batch at the ' +
-      'next boundary and the result says where. A submit-shaped step asks for confirmation once, ' +
-      'before the batch starts.',
+      'next boundary and the result says where. When the policy asks for confirmation, a submit-shaped '
+      + 'step is confirmed once, before the batch starts.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
@@ -955,8 +967,9 @@ export const TOOLS = [
     group: 'manage',
     title: 'Open tab',
     description:
-      'Open a tab owned by this task and put it in the agent tab group. Only tabs created this ' +
-      'way can be closed again.',
+      'Open a tab owned by this task, put it in the agent tab group and make it the target, so '
+      + 'later calls without tabId act there. Only tabs created this way can be closed again. '
+      + 'Browser pages (chrome://, file://, the Web Store) are refused with PRIVILEGED_PAGE.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
@@ -964,6 +977,11 @@ export const TOOLS = [
         url: { type: 'string', minLength: 1, description: 'URL to open.' },
         group: { type: 'boolean', default: true, description: 'Add the tab to the agent group.' },
         active: { type: 'boolean', default: false, description: 'Bring the tab to the front.' },
+        newWindow: {
+          type: 'boolean',
+          default: false,
+          description: 'Open it in a new window of its own, which resize_window can then resize.',
+        },
       },
       required: ['url'],
       additionalProperties: false,
@@ -1193,5 +1211,19 @@ export function validateArgs(name, args) {
     return { ok: false, tool, errors: ['args: expected object'] };
   }
   const errors = validate(tool.inputSchema, value, 'args');
+  // A batch step is a call to another tool: its arguments get that tool's schema,
+  // or a step could carry arguments the tool itself would refuse (a second tabId,
+  // an unknown flag). tabId belongs to the batch, never to a step.
+  if (name === 'page_batch' && errors.length === 0) {
+    (value.actions ?? []).forEach((step, i) => {
+      const stepArgs = step.args ?? {};
+      if (Object.hasOwn(stepArgs, 'tabId')) {
+        errors.push(`args.actions[${i}].args.tabId: a step runs in the batch's tab; pass tabId on page_batch`);
+        return;
+      }
+      const inner = validateArgs(step.tool, stepArgs);
+      for (const e of inner.errors) errors.push(e.replace(/^args/, `args.actions[${i}].args`));
+    });
+  }
   return { ok: errors.length === 0, tool, errors };
 }

@@ -40,7 +40,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { getTool, validateArgs } from '../shared/mcp-tools.mjs';
+import { getTool, isReadTool, validateArgs } from '../shared/mcp-tools.mjs';
 import * as auditModule from './audit.mjs';
 import * as pairing from './pairing.mjs';
 import * as policyModule from './policy.mjs';
@@ -252,6 +252,31 @@ export async function createBridge({
     const index = queue.indexOf(job);
     if (index >= 0) queue.splice(index, 1);
     job.resolve(outcome);
+  }
+
+  /**
+   * Pausing drops queued action jobs: they have not run, and running them after
+   * Resume would act on a page the person has since changed. Read jobs stay.
+   */
+  function dropQueuedActions(reason) {
+    for (const job of [...queue]) {
+      if (isReadTool(job.tool)) continue;
+      settle(job, {
+        ok: false,
+        code: 'PAUSED',
+        message: `Paused (${reason}) before this job ran. It never ran and was dropped; ask again after Resume.`,
+        mayHaveRun: false,
+        ms: Date.now() - job.enqueuedAt,
+      });
+    }
+  }
+
+  /** Apply a pause state from the panel or from the extension's poll. */
+  function applyPause(want, reason) {
+    const was = policy.isPaused();
+    policy.setPaused(Boolean(want), { reason });
+    if (want && !was) dropQueuedActions(reason);
+    if (Boolean(want) !== was) logger(`[bridge] paused=${Boolean(want)} (${reason})`);
   }
 
   /** Hand a job to the extension: from now on the execution deadline applies. */
@@ -586,8 +611,7 @@ export async function createBridge({
       } catch {
         return deny(res, 400, 'BAD_BODY', 'Body must be JSON.', proofHeaders);
       }
-      policy.setPaused(Boolean(want));
-      logger(`[bridge] control: paused=${policy.isPaused()}`);
+      applyPause(want, 'panel');
       return sendJson(res, 200, { ok: true, paused: policy.isPaused() }, proofHeaders);
     }
 
@@ -595,6 +619,10 @@ export async function createBridge({
       return handleCall(req, res, body, proofHeaders);
     }
     if (method === 'GET' && pathname === '/jobs') {
+      // Every poll carries the extension's pause state, so a daemon that restarted
+      // (and forgot a pause) learns it on the next poll instead of never.
+      const flag = req.headers['x-cas-paused'];
+      if (flag === '1' || flag === '0') applyPause(flag === '1', 'extension');
       return handlePoll(res, url, proofHeaders);
     }
     const resultMatch = /^\/jobs\/([A-Za-z0-9_-]{1,128})\/result$/.exec(pathname);

@@ -707,6 +707,10 @@ body {
   font-size: 10.5px;
   color: var(--faint);
 }
+.foot a {
+  color: inherit;
+  text-decoration: underline;
+}
 
 @media (prefers-reduced-motion: reduce) {
   * {

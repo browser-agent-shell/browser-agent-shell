@@ -357,6 +357,31 @@ test('paused is enforced at the HTTP layer too: /call refuses without queueing',
   assert.equal(bridge.stats.jobsQueued, before, 'no job may be queued while paused');
 });
 
+test('a poll carries the extension pause: a restarted daemon re-learns it, queued actions are dropped', async () => {
+  // A daemon that just started knows nothing of a pause the person set earlier.
+  assert.equal(policy.isPaused(), false);
+  const action = bridge.enqueueJob('page_click', { ref: 'e1' });
+  const read = bridge.enqueueJob('page_snapshot', {});
+  const pathname = '/jobs?wait=0';
+  const paused = await request(bridge.url, pathname, {
+    headers: { ...(await signHeaders(bridge.url, pathname)), 'x-cas-paused': '1' },
+  });
+  assert.equal(policy.isPaused(), true, 'the poll paused the daemon');
+  const dropped = await action.promise;
+  assert.equal(dropped.code, 'PAUSED');
+  assert.equal(dropped.mayHaveRun, false);
+  // The read job was not dropped: it is the one this poll delivered.
+  assert.equal(paused.json.job.id, read.id);
+  await postResult(bridge.url, read.id, { ok: true, result: {} });
+  await read.promise;
+
+  const resumed = await request(bridge.url, pathname, {
+    headers: { ...(await signHeaders(bridge.url, pathname)), 'x-cas-paused': '0' },
+  });
+  assert.equal(resumed.status, 204);
+  assert.equal(policy.isPaused(), false, 'and a poll without the pause resumes it');
+});
+
 test('privileged pages are refused before a job is queued', () => {
   for (const url of [
     'chrome://settings',

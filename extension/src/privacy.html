@@ -1,0 +1,53 @@
+<!doctype html>
+<!-- Generated from docs/privacy-policy.md by scripts/build-privacy.mjs. Edit the markdown, then run it. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Privacy Policy and Terms of Use: Browser Agent Shell</title>
+    <link rel="stylesheet" href="panel.css" />
+    <link rel="stylesheet" href="setup.css" />
+  </head>
+  <body class="doc privacy">
+    <h1>Privacy Policy and Terms of Use: Browser Agent Shell</h1>
+    <p>Effective date: 14 December 2026</p>
+    <p>Browser Agent Shell (“the extension”, together with its local daemon “the MCP server”) is published by <strong>Võ Văn Vũ</strong>, an independent developer and the legal representative for this software (“the developer”). This page explains what the software does with your data and who decides what happens in your browser.</p>
+    <h2>1. Who decides what happens in your browser</h2>
+    <p>Browser Agent Shell is a tool. It does not decide anything on its own.</p>
+    <ul>
+    <li>Every action in your browser (opening a tab, clicking, typing, scrolling, reading a page, taking a screenshot, downloading or uploading a file) is carried out because <strong>an AI agent that you chose and connected</strong> called one of Browser Agent Shell's MCP tools, and because <strong>you allowed it</strong>: by installing the extension, connecting the agent, choosing the site settings in the panel, and leaving the agent running.</li>
+    <li>Browser Agent Shell does not choose goals, plan tasks, pick sites or generate instructions. It carries out the tool call it receives, within the limits you set, and refuses the calls those limits do not allow.</li>
+    <li>You stay in control at all times: <strong>Pause</strong> and <strong>Stop</strong> in the panel stop the agent immediately; the panel lists every site the agent has used and lets you revoke it; and two settings are yours to choose. By default a site is allowed for the session the first time the agent uses it, and submit-like actions (send, pay, delete) run without asking. You can switch either one so that the panel asks you first.</li>
+    <li>Responsibility for what an agent is asked to do, and for the decision to let it act in your browser, rests with you and with the provider of the agent you use. The developer of Browser Agent Shell is not the operator of your agent and does not see your instructions to it.</li>
+    </ul>
+    <h2>2. What data the software handles, and where it stays</h2>
+    <p>Browser Agent Shell runs entirely on your computer.</p>
+    <ul>
+    <li><strong>No servers, no accounts, no telemetry.</strong> The extension and the MCP server send nothing to the developer or to any third party. The extension talks only to the MCP server on your own machine (a loopback address, <code>127.0.0.1</code>) and to the native messaging host installed with it.</li>
+    <li><strong>Page content</strong> (text, element names, screenshots, PDFs) is read only when an agent calls a tool that reads it, and is passed only to that agent through your local MCP connection. What the agent and its provider do with that content is governed by their own terms.</li>
+    <li><strong>Things never read or stored:</strong> the values of password, one-time-code and payment fields are never read, and the agent is refused when it tries to type into them. Text the agent types is never written to any log. Screenshots are never written to any log.</li>
+    <li><strong>Local records:</strong><ul>
+    <li>The extension keeps an action log, your site grants and your policy settings in Chrome's extension storage on this device.</li>
+    <li>The MCP server writes an audit log to <code>~/.browser-agent-shell/audit.jsonl</code>: the tool name, the outcome, the time taken and a hash of the arguments. It does not store page content or typed text.</li>
+    <li>A pairing secret, used to make sure only your extension talks to your MCP server, is kept on your device.</li>
+    </ul></li>
+    <li><strong>Deleting your data:</strong> removing the extension deletes its storage. Delete the <code>~/.browser-agent-shell</code> folder to remove the audit log and the local MCP server's files.</li>
+    </ul>
+    <h2>3. Browser permissions and why they are needed</h2>
+    <table>
+    <thead><tr><th>Permission</th><th>Why</th></tr></thead>
+    <tbody><tr><td><code>debugger</code></td><td>To send trusted mouse and keyboard input and read pages, the way the agent's tools require. Chrome shows a “started debugging this browser” bar while it is attached.</td></tr><tr><td><code>tabs</code>, <code>tabGroups</code></td><td>To list tabs, open the agent's own tabs and keep them in a visible group.</td></tr><tr><td><code>scripting</code>, <code>&lt;all_urls&gt;</code></td><td>To read pages and draw the agent's cursor and frame. A small script that draws the frame loads on every page but stays hidden and inactive unless that tab is the agent's; it reads nothing and sends nothing. Tools act only on sites allowed under your site settings.</td></tr><tr><td><code>storage</code></td><td>To keep the log, grants and settings on this device.</td></tr><tr><td><code>nativeMessaging</code></td><td>To find and start the local MCP server.</td></tr><tr><td><code>sidePanel</code>, <code>contextMenus</code>, <code>notifications</code>, <code>alarms</code>, <code>webNavigation</code>, <code>activeTab</code></td><td>For the panel, its controls and keeping the connection alive.</td></tr></tbody>
+    </table>
+    <h2>4. Your responsibilities</h2>
+    <ul>
+    <li>Use Browser Agent Shell only on accounts, sites and data you are allowed to use, and in line with the terms of those sites.</li>
+    <li>Review what your agent does. Use Pause or Stop whenever something looks wrong.</li>
+    <li>Do not use the software to break the law, to access systems without permission, or to harm others.</li>
+    </ul>
+    <h2>5. No warranty and limitation of liability</h2>
+    <p>Browser Agent Shell is provided “as is”, without warranty of any kind. AI agents can make mistakes, and websites can change without notice. To the extent permitted by law, the developer is not liable for any loss or damage arising from actions an agent carried out in your browser through Browser Agent Shell, including actions you allowed but did not intend.</p>
+    <h2>6. Changes and contact</h2>
+    <p>This policy may be updated with new versions of the software; the effective date above changes when it does. Questions, privacy requests and reports: email <a href="mailto:vuvo.dev.work@gmail.com" target="_blank" rel="noopener noreferrer">vuvo.dev.work@gmail.com</a>, or open an issue at <a href="https://github.com/browser-agent-shell/browser-agent-shell/issues" target="_blank" rel="noopener noreferrer">https://github.com/browser-agent-shell/browser-agent-shell/issues</a>.</p>
+    <p>Legal representative: Võ Văn Vũ, independent developer of Browser Agent Shell (vuvo.dev.work@gmail.com).</p>
+  </body>
+</html>

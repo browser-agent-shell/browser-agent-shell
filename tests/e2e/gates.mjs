@@ -77,6 +77,7 @@ const SPECS = [
   './mcp.spec.mjs',
   './input-truth.spec.mjs',
   './element-model.spec.mjs',
+  './guards.spec.mjs',
 ];
 
 for (const spec of SPECS) {

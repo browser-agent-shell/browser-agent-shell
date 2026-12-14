@@ -9,6 +9,7 @@
 // trusted.
 
 import { push } from './log.js';
+import { isPaused } from './lease.js';
 
 const DEFAULTS = { port: 8899, host: '127.0.0.1', waitMs: 20000, retryMs: 1500 };
 /** Must match `name` in the host manifest written by extension/src/install-host.mjs. */
@@ -106,7 +107,7 @@ function baseUrl() {
 }
 
 /** One signed request. Verifies the daemon's proof before returning the body. */
-async function signedFetch(method, pathname, body) {
+async function signedFetch(method, pathname, body, extraHeaders = {}) {
   if (!secretBytes) throw new Error('bridge is not configured with a secret');
 
   const challenge = await fetch(`${baseUrl()}/challenge`);
@@ -124,6 +125,7 @@ async function signedFetch(method, pathname, body) {
       'x-cas-nonce': nonce,
       'x-cas-ts': String(ts),
       'x-cas-hmac': signature,
+      ...extraHeaders,
       ...(raw ? { 'content-type': 'application/json' } : {}),
     },
     body: raw || undefined,
@@ -203,7 +205,9 @@ async function runJob(job) {
 
 /** One poll iteration. Returns what happened, for tests and for the log. */
 export async function pollOnce() {
-  const { status: code, body } = await signedFetch('GET', '/jobs', undefined);
+  // The pause state rides on every poll, so the daemon re-learns it after a restart.
+  const paused = isPaused();
+  const { status: code, body } = await signedFetch('GET', '/jobs', undefined, { 'x-cas-paused': paused ? '1' : '0' });
   if (code === 204 || !body?.job) return { job: null };
   const job = body.job;
   // Tell the daemon the job is starting, so a later RESULT_TIMEOUT can say it ran.

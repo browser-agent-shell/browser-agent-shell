@@ -234,32 +234,22 @@ test('G-Panel: the panel has no chat box in the monitoring flow', async (t) => {
   assert.deepEqual(controls, [], `the monitoring panel must not contain a text-entry field, found ${controls}`);
 });
 
-test('G-Panel: a fresh install has a target without anyone selecting one', async (t) => {
-  // The bug this pins: nothing set a target on install, so every tool answered
-  // NO_TARGET and the panel said "no tab selected" with no way to fix it. Found
-  // while writing docs/first-run.md, where step 2 would have failed.
+test('G-Panel: a fresh boot picks no target; Use current tab picks a page', async (t) => {
+  // Boot used to adopt whatever tab was in front, so an agent's first call without a
+  // tabId acted on a tab the person never chose. Now there is no target until the
+  // person picks one or the agent opens its own tab, and the panel says so.
   const { panel, env } = await setup(t);
 
-  // Forget the target, then boot again, the way a fresh install would.
   await env.sw.evaluate(async () => {
     const got = await chrome.storage.session.get('cas.session');
     const session = { ...(got['cas.session'] ?? {}) };
     delete session.target;
     await chrome.storage.session.set({ 'cas.session': session });
   });
-  await env.sw.evaluate(async () => {
-    // Re-run the install hook's work: this is what boot() does.
-    const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (active) await globalThis.__agentShell.tabsSelect(active.id);
-  });
   await panel.waitForTimeout(300);
 
   const status = await env.sw.evaluate(async () => (await globalThis.__agentShell.status()).target);
-  assert.ok(status, 'a target exists after boot with none set');
-  assert.ok(status.tabId, 'and it has a tab id');
-
-  const targetLine = await panel.textContent('#target');
-  assert.doesNotMatch(targetLine, /no tab selected/, `panel must show the adopted target, got "${targetLine}"`);
+  assert.equal(status ?? null, null, 'no target until someone chooses one');
 
   // The explicit control works too, and is visible in the panel.
   const button = await panel.$('#use-current');

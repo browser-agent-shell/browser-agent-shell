@@ -129,3 +129,18 @@
   color: var(--faint);
   border-top: 1px solid var(--line);
 }
+
+/* Privacy page: the permissions table. */
+.doc table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 8px 0 16px;
+  font-size: 13px;
+}
+.doc th,
+.doc td {
+  text-align: left;
+  vertical-align: top;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line, #e3e7ea);
+}

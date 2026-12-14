@@ -31,11 +31,11 @@ equal privileges, or a physical attacker.
 | Chrome permission | `debugger`, `tabs`, `scripting`, `<all_urls>` | `extension/manifest.json` |
 | Origin gate | Only origins the user granted in the panel | `extension/src/grant.js`, `tests/e2e/grant.spec.mjs` |
 | Sensitive-field refusal | Never types into password / OTP / card / PIN-like fields | `extension/src/sensitive.js`, `tests/e2e/sensitive.spec.mjs` |
-| Submit confirmation | Always asks, even on an "always allow" origin | `extension/src/sw.js` (`requestConfirm`), `tests/e2e/sensitive.spec.mjs` |
+| Submit confirmation | Asks when the person's policy says so (`submitConfirm`: `never` by default, `session` or `always`); results say `confirmed` | `extension/src/policy.js`, `extension/src/sw.js` (`requestConfirm`), `tests/e2e/sensitive.spec.mjs` |
 | Tab ownership | Closes only tabs the agent opened | `extension/src/tabs.js` |
 | Control lease | Stops the moment the user touches the tab | `extension/src/lease.js`, `tests/e2e/lease.spec.mjs` |
 | Kill switch | Pause blocks actions in the extension **and** in the daemon | `extension/src/lease.js`, `daemon/policy.mjs` |
-| Batch guard | Batch runs action tools only; lease checked per step; submit step confirmed once up front | `extension/src/sw.js` (`pageBatch`), `tests/e2e/batch.spec.mjs` |
+| Batch guard | Batch runs action tools only; each step's arguments are validated; lease checked per step; when confirmation is on, a submit step is confirmed once up front | `extension/src/sw.js` (`pageBatch`), `tests/e2e/batch.spec.mjs` |
 | Held-input guard | A press or key the agent leaves down is released by the next action and logged as `orphan-press` | `extension/src/sw.js`, `tests/e2e/pointer.spec.mjs` |
 | Untrusted-text envelope | Page text is data, never instructions | `shared/envelope.mjs`, `tests/unit/envelope.test.mjs` |
 | Bridge pairing | Loopback only, single-use nonce, HMAC both ways | `daemon/pairing.mjs`, `daemon/bridge.mjs`, `tests/unit/pairing.test.mjs` |
@@ -124,8 +124,20 @@ fields still working), and against pre-filled fields
 ## Irreversible actions
 
 Submit-shaped actions — `page_type` with `submit: true`, or a click on a
-submit/send/pay/delete-like button — always raise a confirmation in the panel,
-**including on an "always allow" origin**.
+submit/send/pay/delete-like button — are governed by the person's
+`submitConfirm` policy in the panel:
+
+- `never` (the default): they run without asking. The result carries
+  `confirmed: "skipped-by-policy"`, and the audit log records the action.
+- `session`: the first one of each kind on a tab asks; later ones carry
+  `confirmed: "approved-earlier"`. Approvals are forgotten when the tab moves to
+  another origin or the target changes.
+- `always`: every one asks, including on an "always allow" origin, and carries
+  `confirmed: "asked"`.
+
+The check runs on every path that can submit: a click by ref, a click by
+coordinates (classified after the hit test), the click inside `page_download`
+and `page_upload`, and each step of `page_batch`.
 
 - The confirmation times out after 30 s and the call fails. A late "allow" after
   the caller was told it failed is inert: the pending entry is gone, and the
@@ -166,7 +178,8 @@ would close that, and is not implemented.
 
 - Type into a password, OTP, card, PIN or government-ID field.
 - Close a tab the agent did not open.
-- Submit a form, send a message, pay, or delete without an explicit confirmation.
+- Submit a form, send a message, pay, or delete without a confirmation, when the
+  person's policy asks for one.
 - Touch `chrome://`, `chrome-extension://`, `file://`, `devtools://`, or the
   Chrome Web Store.
 - Turn the overlay off entirely. It can be smaller and calmer; it cannot be

@@ -13,6 +13,7 @@
 // Anything outside it is the user's.
 
 import { DISPATCH_WINDOW_MS, ERR, LEASE, ShellError, STORAGE, USER_IDLE_MS } from './const.js';
+import { readSession, updateSession } from './session-store.js';
 import { push } from './log.js';
 
 let state = LEASE.IDLE;
@@ -31,13 +32,8 @@ function now() {
 }
 
 async function persist() {
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  await chrome.storage.session.set({
-    [STORAGE.SESSION]: {
-      ...(got[STORAGE.SESSION] ?? {}),
-      lease: { state, paused, lastHumanAt, lastAgentAt, yields: yields.slice(-20) },
-    },
-  });
+  // Values are read when the update runs, so the latest state is what is stored.
+  await updateSession(() => ({ lease: { state, paused, lastHumanAt, lastAgentAt, yields: yields.slice(-20) } }));
 }
 
 export function getState() {
@@ -203,8 +199,7 @@ export function isReleasing() {
 
 /** Restore state after a worker restart. */
 export async function restore() {
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  const saved = got[STORAGE.SESSION]?.lease;
+  const saved = (await readSession()).lease;
   if (saved) {
     paused = Boolean(saved.paused);
     yields.length = 0;

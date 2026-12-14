@@ -7,6 +7,7 @@
 // asks Chrome first.
 
 import { ERR, ShellError, STORAGE } from './const.js';
+import { updateSession } from './session-store.js';
 import { push } from './log.js';
 
 /** tabId -> { at, version, adopted } */
@@ -38,10 +39,7 @@ function toShellError(code, tabId, err) {
 }
 
 async function persistSession(state) {
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  await chrome.storage.session.set({
-    [STORAGE.SESSION]: { ...(got[STORAGE.SESSION] ?? {}), ...state },
-  });
+  await updateSession(state);
 }
 
 /**
@@ -128,10 +126,10 @@ export async function detach(tabId) {
   }
   attached.delete(tabId);
   await push({ step: 'debugger-detached', tabId });
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  const session = { ...(got[STORAGE.SESSION] ?? {}), attachedTabs: [...attached.keys()] };
-  if (session.debugger?.tabId === tabId) delete session.debugger;
-  await chrome.storage.session.set({ [STORAGE.SESSION]: session });
+  await updateSession((current) => ({
+    attachedTabs: [...attached.keys()],
+    ...(current.debugger?.tabId === tabId ? { debugger: undefined } : {}),
+  }));
 }
 
 export function isAttached(tabId) {

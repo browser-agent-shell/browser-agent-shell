@@ -135,12 +135,22 @@ test('G-UX: resize_window changes size and never moves the window', async (t) =>
 
   const page = await env.newPage(server.url);
   await page.bringToFront();
-  const tabId = await env.sw.evaluate(async (origin) => {
+  const personTab = await env.sw.evaluate(async (origin) => {
     const tabs = await chrome.tabs.query({});
     return tabs.find((tb) => (tb.url ?? '').startsWith(origin))?.id ?? null;
   }, server.origin);
   await swCall(env.sw, 'grant', server.origin);
-  await swCall(env.sw, 'tabsSelect', tabId);
+  await swCall(env.sw, 'tabsSelect', personTab);
+
+  // The person's window holds tabs the agent did not open: resizing it is refused.
+  await assert.rejects(
+    () => swCall(env.sw, 'resizeWindow', { tabId: personTab, width: 900, height: 700 }),
+    /TAB_NOT_OWNED/,
+  );
+
+  // A window the agent opened is its own to resize.
+  const created = await swCall(env.sw, 'tabsCreate', { url: server.url, newWindow: true });
+  const tabId = created.tabId;
 
   const before = await env.sw.evaluate(async (id) => {
     const tab = await chrome.tabs.get(id);

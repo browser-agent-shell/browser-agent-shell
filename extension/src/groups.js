@@ -5,20 +5,17 @@
 // blue is the default. The value is a single constant if that decision changes.
 
 import { ERR, ShellError, STORAGE } from './const.js';
+import { readSession, updateSession } from './session-store.js';
 import { push } from './log.js';
 
 const AGENT_GROUP_COLOR = 'blue';
 const AGENT_GROUP_TITLE = 'Agent';
 const MAX_GROUPS = 8;
 
-async function loadState() {
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  return got[STORAGE.SESSION] ?? {};
-}
+const loadState = readSession;
 
 async function saveState(state) {
-  const current = await loadState();
-  await chrome.storage.session.set({ [STORAGE.SESSION]: { ...current, ...state } });
+  await updateSession(state);
 }
 
 /**
@@ -66,15 +63,20 @@ export async function groupForDomain(tabId, { title, color = AGENT_GROUP_COLOR }
   if (existing) {
     groupId = Number(existing[0]);
     const stillThere = await chrome.tabGroups.get(groupId).catch(() => null);
-    if (!stillThere) {
-      delete groups[groupId];
+    // A group in another window is not reused: joining it would move the tab out of
+    // the window it was opened in (a new window for resize_window, or the person's).
+    if (!stillThere || stillThere.windowId !== tab.windowId) {
+      if (!stillThere) delete groups[groupId];
       groupId = undefined;
     }
   }
 
+  // A new group is made in the tab's own window. Without createProperties Chrome
+  // makes it in the focused window and moves the tab there (measured: a tab opened
+  // in a new window ended up back in the person's window, and the new one closed).
   const gid = await chrome.tabs.group({
     tabIds: [tabId],
-    ...(groupId ? { groupId } : {}),
+    ...(groupId ? { groupId } : { createProperties: { windowId: tab.windowId } }),
   });
 
   const previous = groups[gid] ?? { mainTabId: tabId, domain, createdAt: Date.now(), memberStates: {} };
@@ -110,8 +112,8 @@ export async function groupForDomain(tabId, { title, color = AGENT_GROUP_COLOR }
   const gids = Object.keys(groups).map(Number);
   if (gids.length > MAX_GROUPS) {
     const oldest = gids
-      .map((id) => ({ id, createdAt: groups[id].createdAt ?? 0 }))
-      .sort((a, b) => a.createdAt - b.createdAt)
+      .map((id) => ({ id, usedAt: groups[id].lastActiveAt ?? groups[id].createdAt ?? 0 }))
+      .sort((a, b) => a.usedAt - b.usedAt)
       .slice(0, gids.length - MAX_GROUPS);
     for (const { id } of oldest) {
       const tabs = await chrome.tabs.query({ groupId: id }).catch(() => []);
@@ -122,21 +124,22 @@ export async function groupForDomain(tabId, { title, color = AGENT_GROUP_COLOR }
 
   await saveState({ groups });
   await push({ step: 'tab-group', tabId, gid, domain, color });
-  return { tabId, groupId: gid, domain, color, title: AGENT_GROUP_TITLE };
+  return { tabId, groupId: gid, domain, color, title: settledTitle };
 }
 
-export async function ensureAgentGroup(domain, { color = AGENT_GROUP_COLOR, title } = {}) {
-  const state = await loadState();
-  const groups = state.groups ?? {};
-  const found = Object.entries(groups).find(([, g]) => g.domain === domain);
-  if (found) {
-    const groupId = Number(found[0]);
-    const live = await chrome.tabGroups.get(groupId).catch(() => null);
-    if (live) return { groupId, domain, color: live.color, title: live.title, existing: true };
-  }
-  const [firstTab] = await chrome.tabs.query({});
-  if (!firstTab) throw new ShellError(ERR.NO_TARGET, 'No tab to attach a group to.');
-  return { ...(await groupForDomain(firstTab.id, { title, color })), placeholder: true };
+/**
+ * Note that the agent acted in this tab's group. Idle groups are swept by when they
+ * were last used, not by when they were made: a group in use for an hour was being
+ * ungrouped under the agent after 30 minutes.
+ */
+export async function touchTab(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.groupId < 0) return;
+  await updateSession((state) => {
+    const group = state.groups?.[String(tab.groupId)];
+    if (!group) return {};
+    return { groups: { ...state.groups, [String(tab.groupId)]: { ...group, lastActiveAt: Date.now() } } };
+  });
 }
 
 /** Ungroup tabs of agent groups that have been idle too long. */
@@ -146,10 +149,8 @@ export async function sweepIdle({ maxIdleMinutes = 30 } = {}) {
   const cutoff = Date.now() - maxIdleMinutes * 60_000;
   const swept = [];
   for (const [gid, group] of Object.entries(groups)) {
-    if ((group.createdAt ?? 0) > cutoff) continue;
+    if ((group.lastActiveAt ?? group.createdAt ?? 0) > cutoff) continue;
     const tabs = await chrome.tabs.query({ groupId: Number(gid) }).catch(() => []);
-    const stillOwned = tabs.filter((t) => group.memberStates?.[String(t.id)]);
-    if (stillOwned.length && group.createdAt > cutoff) continue;
     if (tabs.length) await chrome.tabs.ungroup(tabs.map((t) => t.id)).catch(() => {});
     delete groups[gid];
     swept.push(Number(gid));

@@ -35,6 +35,9 @@ import * as bridge from './bridge-client.mjs';
 import * as commands from './commands.js';
 import * as notify from './notify.js';
 import * as policy from './policy.js';
+import { readSession, updateSession } from './session-store.js';
+import { guardsFor } from './guards.js';
+import { privilegedUrlReason } from './urls.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -218,10 +221,11 @@ function hashArgs(args) {
 }
 
 /** Wrap an action: refuse when paused, attach, check grant, log the outcome. */
-async function action(tool, { tabId, args = {}, needsGrant = true, needsAttach = true } = {}) {
+async function action(tool, { tabId, args = {}, needsGrant = guardsFor(tool)?.grant ?? true, needsAttach = true } = {}) {
   const started = Date.now();
   try {
-    if (lease.isPaused()) {
+    // Read tools run while paused; pausing stops the agent acting, not looking.
+    if (lease.isPaused() && (guardsFor(tool)?.pause ?? true)) {
       throw new ShellError(ERR.PAUSED, 'Paused. The agent does not act while paused.');
     }
     const id = tool === 'tabs_list' ? tabId : await tabs.resolveTargetTab(tabId);
@@ -272,12 +276,49 @@ async function holdLease(reason) {
 
 const pendingConfirms = new Map();
 
+/**
+ * The confirmation every submit-shaped click goes through, whichever tool makes it.
+ * `target` is a resolved ref, or null to classify what is under `point`.
+ * Returns the `confirmed` value for the result (null when not submit-shaped).
+ */
+async function confirmSubmitClick(tabId, { target = null, point = null, tool }) {
+  let classified = target;
+  if (!classified && point) {
+    const under = await refs.inject(tabId, hitTest, [point]).catch(() => null);
+    if (under?.control) {
+      classified = { tag: under.control.tag, role: under.control.role, name: under.control.name, form: { type: under.control.type } };
+    }
+  }
+  if (!isSubmitTarget(classified)) return null;
+  const answer = await requestConfirm({
+    tabId,
+    kind: 'submit-click',
+    summary: `Click "${classified.name || classified.tag}" - this looks like it submits something.`,
+  });
+  if (!answer.allowed) {
+    await push({ step: 'action', tool, outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
+    throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was clicked.`);
+  }
+  return confirmedFrom(answer);
+}
+
+/** What a result says about confirmation: asked now, approved earlier, or not asked by policy. */
+function confirmedFrom(answer) {
+  if (!answer) return null;
+  if (answer.reason === 'approved') return 'asked';
+  if (answer.reason === 'session-approved') return 'approved-earlier';
+  if (answer.reason === 'skipped-by-policy') return 'skipped-by-policy';
+  return null;
+}
+
 async function requestConfirm({ tabId, kind, summary, timeoutMs = 30000 }) {
   // Ask once per kind per tab when the session policy allows it. The first submit
   // still asks: that is the moment the person can see what "submit" means here.
   if (!(await policy.needsConfirm(tabId, kind))) {
-    await push({ step: 'confirm-skipped', kind, tabId, reason: 'approved-this-session' });
-    return { allowed: true, reason: 'session-approved', id: null };
+    const never = (await policy.read().catch(() => ({})))?.submitConfirm === 'never';
+    const reason = never ? 'skipped-by-policy' : 'session-approved';
+    await push({ step: 'confirm-skipped', kind, tabId, reason });
+    return { allowed: true, reason, id: null };
   }
   const id = `c${Date.now().toString(36)}`;
   return new Promise((resolve) => {
@@ -325,11 +366,57 @@ export function pendingConfirmList() {
 
 // ── tool implementations ────────────────────────────────────────────────────
 
-async function tabsList() {
+/**
+ * List tabs, by default only the agent's own and the one the person chose.
+ *
+ * Every tab used to come back with its full URL, so a reset link or a token in the
+ * person's other tabs reached the agent. Now:
+ *   scope 'agent'  (default) tabs the agent opened, plus the target;
+ *   scope 'window' every tab in the target's window;
+ *   scope 'all'    every tab.
+ * A tab the agent did not open loses its query and fragment; a tab on an origin
+ * that is not granted shows only its origin and no title.
+ */
+async function tabsList({ scope = 'agent' } = {}) {
   const started = Date.now();
-  const list = await tabs.listTabs();
-  await logOk('tabs_list', {}, started);
-  return { tabs: list };
+  if (!['agent', 'window', 'all'].includes(scope)) {
+    throw new ShellError(ERR.BAD_ARGS, `tabs_list scope must be agent, window or all; got ${JSON.stringify(scope)}.`);
+  }
+  const all = await tabs.listTabs();
+  const target = await tabs.getTarget().catch(() => null);
+  const grants = await grant.listGrants();
+  const paused = lease.isPaused();
+  const chosen = all.filter((tab) => {
+    if (scope === 'all') return true;
+    if (scope === 'window') return target ? tab.windowId === target.windowId : tab.owned;
+    return tab.owned || tab.isTarget;
+  });
+  const list = chosen.map((tab) => {
+    const origin = grant.originOf(tab.url);
+    const granted = origin ? Boolean(grants[origin]) : false;
+    let url = tab.url;
+    let title = tab.title;
+    if (!tab.owned) {
+      if (!granted) {
+        url = origin ?? null;
+        title = null;
+      } else {
+        try {
+          const u = new URL(tab.url);
+          url = `${u.origin}${u.pathname}`;
+        } catch {
+          url = origin ?? null;
+        }
+      }
+    }
+    return { ...tab, url, title, granted, paused, dialogPending: Boolean(dialog.pending(tab.tabId)?.open) };
+  });
+  await logOk('tabs_list', { scope }, started);
+  return {
+    tabs: list,
+    scope,
+    ...(list.length === 0 ? { hint: 'No agent tabs yet. Open one with tabs_create, or list scope:"all".' } : {}),
+  };
 }
 
 async function tabsSelect(tabId) {
@@ -346,12 +433,18 @@ async function tabsSelect(tabId) {
   return target;
 }
 
-async function tabsCreate({ url, group = true, active = false } = {}) {
+async function tabsCreate({ url, group = true, active = false, newWindow = false } = {}) {
   const started = Date.now();
-  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
-  const created = await tabs.createTab({ url, group, active });
-  await logOk('tabs_create', { url }, started);
-  return created;
+  const privileged = privilegedUrlReason(url);
+  if (privileged) throw new ShellError(ERR.PRIVILEGED_PAGE, privileged, { url });
+  // Opening a page is driving that origin: the same grant rule as navigating to it.
+  await grant.requireGrant(grant.originOf(url));
+  const created = await tabs.createTab({ url, group, active, newWindow });
+  // The tab the agent just opened is the one it means to work in: calls without a
+  // tabId go there, not to whatever tab the person happens to be looking at.
+  await tabs.setTarget(created.tabId).catch(() => {});
+  await logOk('tabs_create', { url }, started, { newWindow: Boolean(newWindow) });
+  return { ...created, target: true };
 }
 
 /**
@@ -509,6 +602,7 @@ async function pageUpload({ tabId, ref, selector = 'input[type="file"]', index =
 /** Click the control a person would click, and put the files where the picker would. */
 async function uploadThroughChooser({ id, ref, paths, started }) {
   const resolved = await refs.resolve(id, ref);
+  await confirmSubmitClick(id, { target: resolved, tool: 'page_upload' });
 
   await showAt(id, {
     x: resolved.center.x,
@@ -789,12 +883,16 @@ async function pageDownload({ tabId, ref, x, y, timeoutMs = 20000 } = {}) {
   await holdLease('page_download');
 
   let point;
+  let resolved = null;
   if (ref) {
-    const resolved = await refs.resolve(id, ref);
+    resolved = await refs.resolve(id, ref);
     point = { x: resolved.center.x, y: resolved.center.y };
   } else {
     point = { x, y };
   }
+  // The click that starts a download can be a submit (an "Export and send" button):
+  // the same confirmation as page_click.
+  await confirmSubmitClick(id, { target: resolved, point: resolved ? null : point, tool: 'page_download' });
 
   await showAt(id, { ...point, mode: 'glide', state: 'running', action: 'Download' });
 
@@ -1296,18 +1394,31 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
     }
   }
 
-  // Submit-shaped clicks always need an explicit confirmation, even on a
-  // granted origin (phase 07 T07.3).
-  if (confirm !== false && isSubmitTarget(resolved)) {
+  // A click by coordinates is classified by what is under the point, so it cannot
+  // be used to press a submit button without the confirmation a ref click gets.
+  let classified = resolved;
+  if (!hasRef) {
+    const under = await refs.inject(id, hitTest, [{ x, y }]).catch(() => null);
+    if (under?.control) {
+      classified = { tag: under.control.tag, role: under.control.role, name: under.control.name, form: { type: under.control.type } };
+    }
+  }
+
+  // Submit-shaped clicks wait for the person when their policy asks for it.
+  let confirmed = null;
+  if (confirm !== false && isSubmitTarget(classified)) {
     const answer = await requestConfirm({
       tabId: id,
       kind: 'submit-click',
-      summary: `Click "${resolved.name || resolved.tag}" - this looks like it submits something.`,
+      summary: `Click "${classified.name || classified.tag}" - this looks like it submits something.`,
     });
     if (!answer.allowed) {
       await push({ step: 'action', tool: 'page_click', outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
       throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was clicked.`);
     }
+    confirmed = confirmedFrom(answer);
+  } else if (confirm === false && isSubmitTarget(classified)) {
+    confirmed = 'approved-earlier';
   }
 
   // Cursor glides to the target, then holds 120 ms so the user sees where the
@@ -1352,10 +1463,15 @@ async function pageClick({ tabId, ref, x, y, button = 'left', clickCount = 1, mo
     await cursor(id, { pressed: false, holding: false }).catch(() => {});
   }
   await logOk('page_click', { tabId: id, ref }, started, { x: point.x, y: point.y });
-  return { ...result, ref: ref ?? null, target: resolved ? { tag: resolved.tag, name: resolved.name } : null };
+  return {
+    ...result,
+    ref: ref ?? null,
+    target: resolved ? { tag: resolved.tag, name: resolved.name } : null,
+    ...(confirmed ? { confirmed } : {}),
+  };
 }
 
-async function pageType({ tabId, ref, text, submit = false, perKey = false, replace = false } = {}) {
+async function pageType({ tabId, ref, text, submit = false, perKey = false, replace = false, confirm } = {}) {
   const started = Date.now();
   if (!ref) throw new ShellError(ERR.BAD_ARGS, 'page_type needs a ref');
   if (typeof text !== 'string') throw new ShellError(ERR.BAD_ARGS, 'page_type needs text');
@@ -1409,7 +1525,8 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
     return { ...valuePath, submitted: false };
   }
 
-  if (submit) {
+  let confirmed = null;
+  if (submit && confirm !== false) {
     const answer = await requestConfirm({
       tabId: id,
       kind: 'type-submit',
@@ -1419,6 +1536,9 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
       await push({ step: 'action', tool: 'page_type', outcome: 'refused', code: ERR.NEEDS_CONFIRM, message: answer.reason });
       throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); nothing was typed.`);
     }
+    confirmed = confirmedFrom(answer);
+  } else if (submit) {
+    confirmed = 'approved-earlier';
   }
 
   // Click where the hit test found the field reachable (it may have scrolled it clear of
@@ -1481,6 +1601,7 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
     ...result,
     valueMatches: after?.ok ? after.valueMatches : null,
     submitted: submitOutcome ? submitOutcome.submitted : false,
+    ...(confirmed ? { confirmed } : {}),
     ...(submitOutcome ? { submitEvidence: submitOutcome.evidence, ...(submitOutcome.note ? { reason: 'no-effect', note: submitOutcome.note } : {}) } : {}),
     target: { tag: resolved.tag, name: resolved.name },
   };
@@ -1858,23 +1979,35 @@ async function pageScroll({ tabId, x, y, deltaX = 0, deltaY = 600, ref } = {}) {
 
 async function pageNavigate({ tabId, url, back = false, forward = false, reload = false } = {}) {
   const started = Date.now();
-  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
   const id = await tabs.resolveTargetTab(tabId);
   const tab = await chrome.tabs.get(id).catch(() => null);
   if (!tab) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.');
   if (url) {
+    const privileged = privilegedUrlReason(url);
+    if (privileged) throw new ShellError(ERR.PRIVILEGED_PAGE, privileged, { url });
     await grant.requireGrant(grant.originOf(url));
-    if (/^(chrome|edge|about|devtools|chrome-extension):/i.test(url) || /chrome\.google\.com\/webstore/.test(url)) {
-      throw new ShellError(ERR.BAD_ARGS, 'Refusing to navigate to a privileged page.');
-    }
+  } else {
+    // Back, forward and reload act on the page that is there now: its origin has to
+    // be one the agent may drive, like any other action on it.
+    await grant.requireGrant(grant.originOf(tab.url));
   }
+  await holdLease('page_navigate');
   if (back) await chrome.tabs.goBack(id);
   else if (forward) await chrome.tabs.goForward(id);
   else if (reload) await chrome.tabs.reload(id);
   else await chrome.tabs.update(id, { url });
   await refs.invalidate(id);
+  // History can land anywhere. Say so when it landed on an origin the agent may not
+  // drive, so the next action's refusal is not a surprise.
+  let landed = null;
+  if (back || forward) {
+    const after = await chrome.tabs.get(id).catch(() => null);
+    const origin = grant.originOf(after?.pendingUrl || after?.url);
+    const granted = origin ? Boolean((await grant.listGrants())[origin]) : false;
+    landed = { origin, granted };
+  }
   await logOk('page_navigate', { tabId: id, url }, started);
-  return { ok: true, tabId: id, url: url ?? tab.url };
+  return { ok: true, tabId: id, url: url ?? tab.url, ...(landed ? { landed } : {}) };
 }
 
 /** Find elements by name or role, without a full snapshot. */
@@ -2052,11 +2185,9 @@ async function updatePlan({ steps } = {}) {
     title: clip(step?.title ?? '', 120),
     status: ['pending', 'active', 'done', 'skipped'].includes(step?.status) ? step.status : 'pending',
   }));
-  const got = await chrome.storage.session.get(STORAGE.SESSION);
-  await chrome.storage.session.set({
-    [STORAGE.SESSION]: { ...(got[STORAGE.SESSION] ?? {}), plan: { steps: clean, at: Date.now() } },
-  });
+  await updateSession({ plan: { steps: clean, at: Date.now() } });
   await push({ step: 'plan', steps: clean.length });
+  await push({ step: 'action', tool: 'update_plan', outcome: 'ok', ms: 0 });
   return { ok: true, steps: clean };
 }
 
@@ -2067,29 +2198,55 @@ async function resizeWindow({ tabId, width, height } = {}) {
   }
   const w = Math.max(320, Math.min(4000, Math.round(width)));
   const h = Math.max(240, Math.min(4000, Math.round(height)));
+  const started = Date.now();
   const id = await tabs.resolveTargetTab(tabId);
   const tab = await chrome.tabs.get(id);
+  // A window is the person's when any tab in it is theirs: resizing it would resize
+  // their browser. The agent opens its own window for that.
+  const inWindow = await chrome.tabs.query({ windowId: tab.windowId });
+  const theirs = [];
+  for (const t of inWindow) if (!(await tabs.isOwned(t.id))) theirs.push(t.id);
+  if (theirs.length) {
+    throw new ShellError(
+      ERR.NOT_OWNED,
+      `This window also holds ${theirs.length} tab(s) the person opened, so resizing it would resize their browser. ` +
+        'Open a page in a new window the agent owns instead.',
+      { tabId: id, windowId: tab.windowId, personTabs: theirs.length },
+    );
+  }
   const before = await chrome.windows.get(tab.windowId);
+  // A maximised or full-screen window ignores width and height.
+  if (before.state && before.state !== 'normal') {
+    await chrome.windows.update(tab.windowId, { state: 'normal' }).catch(() => {});
+  }
   await chrome.windows.update(tab.windowId, { width: w, height: h });
   const after = await chrome.windows.get(tab.windowId);
-  await push({ step: 'resize-window', tabId: id, width: w, height: h });
+  const matched = after.width === w && after.height === h;
+  await logOk('resize_window', { tabId: id }, started, { width: after.width, height: after.height, matched });
   return {
     tabId: id,
+    requested: { width, height },
+    applied: { width: w, height: h },
     width: after.width,
     height: after.height,
+    matched,
     // The position must not move: moving a person's window is not part of resizing.
     positionUnchanged: before.left === after.left && before.top === after.top,
   };
 }
 
 async function zoomPage({ tabId, level } = {}) {
+  const started = Date.now();
   if (!Number.isFinite(level)) throw new ShellError(ERR.BAD_ARGS, 'zoom needs a numeric level');
   const clamped = Math.max(0.25, Math.min(5, level));
   const id = await tabs.resolveTargetTab(tabId);
+  // Chrome zooms per origin by default, so zooming the agent's tab zoomed every tab
+  // the person had open on the same site. Per-tab scope keeps it to this tab.
+  await chrome.tabs.setZoomSettings(id, { scope: 'per-tab' }).catch(() => {});
   await chrome.tabs.setZoom(id, clamped);
   const applied = await chrome.tabs.getZoom(id);
-  await push({ step: 'zoom', tabId: id, level: applied });
-  return { tabId: id, level: applied, requested: level, clamped: applied !== level };
+  await logOk('zoom', { tabId: id }, started, { level: applied });
+  return { tabId: id, level: applied, requested: level, clamped: applied !== level, scope: 'per-tab' };
 }
 
 // ── raw pointer + batch ─────────────────────────────────────────────────────
@@ -2252,11 +2409,14 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
         `action ${index} uses "${a.tool}", which is not an action tool. Batch runs actions only.`,
       );
     }
-    return { index, tool: a.tool, args: a.args ?? {} };
+    // A step runs in the batch's tab and under the batch's confirmation: a tabId or
+    // a confirm flag inside a step is dropped, so a step cannot reach another tab or
+    // skip the confirmation the policy asks for.
+    const { tabId: _tab, confirm: _confirm, ...args } = a.args ?? {};
+    return { index, tool: a.tool, args };
   });
 
   const id = await tabs.resolveTargetTab(tabId);
-  if (lease.isPaused()) throw new ShellError(ERR.PAUSED, 'Paused.');
 
   // Submit-shaped steps are surfaced before anything runs, which means resolving
   // the clicked ref to its name here rather than guessing from the arguments: a
@@ -2265,6 +2425,7 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
   // first.
   const SUBMIT_RE = /submit|send|pay|buy|delete|confirm|erase|remove|publish/i;
   const submitSteps = [];
+  let batchConfirmed = null;
   for (const step of declared) {
     if (step.tool === 'page_type' && step.args.submit === true) {
       submitSteps.push(step);
@@ -2292,6 +2453,7 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
     if (!answer.allowed) {
       throw new ShellError(ERR.NEEDS_CONFIRM, `Not confirmed (${answer.reason}); the batch did not run.`);
     }
+    batchConfirmed = confirmedFrom(answer);
   }
 
   const toolFns = {
@@ -2330,7 +2492,8 @@ async function pageBatch({ tabId, actions, stopOnError = true, maxActions = 50 }
       action: `Batch ${step.index + 1}/${declared.length}`,
     }).catch(() => {});
     try {
-      const out = await toolFns[step.tool]({ tabId: id, ...step.args });
+      // Once the batch's submit steps were approved, the steps do not ask again.
+      const out = await toolFns[step.tool]({ ...step.args, tabId: id, ...(batchConfirmed ? { confirm: false } : {}) });
       // Each step's own evidence (scrolled:false, inserted, submitted...) is kept: a
       // bare ok:true would hide a step that ran but did nothing.
       const { tabId: _tab, ...evidence } = out && typeof out === 'object' ? out : {};
@@ -2367,6 +2530,8 @@ async function pause({ reason = 'pause-button' } = {}) {
   // force either way.
   const remote = await bridge.setPaused(true).catch(() => null);
   const target = await tabs.getTarget();
+  // A button the agent left pressed would turn the person's next click into a drag.
+  for (const tabId of [...heldPress.keys()]) await releaseOrphan(tabId, 'paused').catch(() => {});
   if (target?.tabId) await overlayState(target.tabId, { state: 'paused', label: LABELS.PAUSED });
   await push({ step: 'pause', reason, daemonPaused: remote?.ok ?? false });
   return state;
@@ -2410,6 +2575,8 @@ async function stop() {
  */
 async function selectTarget(tabId) {
   const previous = await tabs.getTarget().catch(() => null);
+  // An approval given for one tab is not an approval for the next one.
+  if (previous?.tabId && previous.tabId !== tabId) policy.forgetApprovals(previous.tabId);
 
   // A tab the agent cannot drive must not become the target. Browser-internal
   // pages cannot be scripted or overlaid, so adopting one produced a target with no
@@ -2589,12 +2756,56 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     tabs: () => tabs.listTabs(),
   };
   if (panelCalls[message.type]) {
+    // Panel commands grant, resume, confirm and pick targets: only this extension's
+    // own pages may send them. A content script runs inside a web page and also
+    // carries this extension's id, so the test is the sending document's URL: an
+    // extension page (the side panel, or panel.html opened as a tab) has this
+    // extension's origin, a content script has the web page's.
+    const ownPage = String(sender?.url ?? '').startsWith(chrome.runtime.getURL(''));
+    if (sender?.id !== chrome.runtime.id || !ownPage) {
+      reply({ ok: false, code: 'FORBIDDEN', message: 'Panel commands are accepted only from the extension panel.' });
+      return false;
+    }
     panelCalls[message.type]().then(
       (result) => reply({ ok: true, result }),
       (err) => reply({ ok: false, code: err.code ?? 'ERROR', message: String(err?.message ?? err) }),
     );
     return true;
   }
+});
+
+// Approvals ("allow submits on this tab for the session") are for the site they were
+// given on: a tab that moves to another origin starts asking again.
+const committedOrigin = new Map();
+chrome.webNavigation?.onCommitted?.addListener((details) => {
+  if (details.frameId !== 0) return;
+  const origin = grant.originOf(details.url);
+  const before = committedOrigin.get(details.tabId);
+  committedOrigin.set(details.tabId, origin);
+  if (before !== undefined && before !== origin) policy.forgetApprovals(details.tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  committedOrigin.delete(tabId);
+  policy.forgetApprovals(tabId);
+});
+
+// Keep the target the panel shows in step with the tab.
+chrome.tabs.onUpdated.addListener((tabId, change) => {
+  if (change.groupId === undefined && change.url === undefined && change.title === undefined) return;
+  tabs.refreshTarget(tabId).catch(() => {});
+});
+chrome.tabGroups?.onUpdated?.addListener((group) => {
+  tabs.getTarget().then((target) => {
+    if (target?.groupId === group.id) tabs.refreshTarget(target.tabId).catch(() => {});
+  }).catch(() => {});
+});
+// Groups the agent created are recorded after chrome.tabs.group returns, which is
+// after the tab's groupId change fired; refresh once more when that record lands.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'session' || !changes[STORAGE.SESSION]) return;
+  const before = changes[STORAGE.SESSION].oldValue?.groups;
+  const after = changes[STORAGE.SESSION].newValue?.groups;
+  if (JSON.stringify(before ?? {}) !== JSON.stringify(after ?? {})) tabs.refreshTarget().catch(() => {});
 });
 
 chrome.debugger.onDetach.addListener(async (source, reason) => {
@@ -2639,36 +2850,13 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   }
 });
 
-/**
- * Pick a sensible starting target.
- *
- * Without this, a fresh install has no target tab and every tool answers
- * NO_TARGET - the panel says "no tab selected" and nothing the person does in it
- * can fix that, because there was no control for it. Measured while writing the
- * first-run checklist: step 2 would have failed on a clean profile.
- *
- * It only fills in an *empty* target. It never re-points an existing one, because
- * silently following the person's tab switches would let the agent act on a tab
- * they did not choose.
- */
-async function adoptActiveTab() {
-  const existing = await tabs.getTarget().catch(() => null);
-  if (existing?.tabId) {
-    const alive = await chrome.tabs.get(existing.tabId).catch(() => null);
-    if (alive) return existing;
-  }
-  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  const candidate =
-    active && !/^(chrome|edge|about|devtools|chrome-extension):/i.test(active.url ?? '') ? active : null;
-  if (!candidate) return null;
-  return tabs.setTarget(candidate.id).catch(() => null);
-}
-
 async function boot(reasonName) {
   await push({ step: reasonName, version: chrome.runtime.getManifest().version });
   await lease.restore();
   await installAlarms();
-  await adoptActiveTab().catch(() => {});
+  // No target is picked at boot: the tab the person happens to be looking at is not
+  // a tab they chose for the agent. The panel's "Use current tab" picks it, and
+  // tabs_create makes the agent's own tab the target.
   const target = await tabs.getTarget().catch(() => null);
   if (target?.tabId) await dbg.ensureAttached(target.tabId).catch(() => {});
   // The bridge only runs when a daemon has provisioned a secret; without one the
@@ -2768,16 +2956,62 @@ function noteAgentInput() {
   lastAgentInputAt = Date.now();
 }
 
+/**
+ * Apply the guard table before a handler runs: pause and ownership here, grant and
+ * attach in action() where the tab is resolved. A tool with no row is refused.
+ */
+async function applyGuards(name, args) {
+  const guards = guardsFor(name);
+  if (!guards) throw new ShellError(ERR.BAD_ARGS, `No guards declared for ${name}; refusing to run it.`);
+  if (guards.pause && lease.isPaused()) {
+    throw new ShellError(ERR.PAUSED, 'Paused. The agent does not act while paused.');
+  }
+  if (guards.ownership === 'none') return;
+  const explicit = Number.isFinite(args?.tabId) ? args.tabId : null;
+  const id = await tabs.resolveTargetTab(explicit);
+  if (guards.ownership === 'owned' || guards.ownership === 'owned-or-target') {
+    if (await tabs.isOwned(id)) return;
+    if (guards.ownership === 'owned-or-target' && (await tabs.getTarget())?.tabId === id) return;
+    throw new ShellError(
+      ERR.NOT_OWNED,
+      guards.ownership === 'owned'
+        ? `${name} only works on tabs the agent opened. Ask the person, or open one with tabs_create.`
+        : `${name} only works on a tab the agent opened or the tab the person chose for it.`,
+      { tabId: id },
+    );
+  }
+  if (guards.ownership === 'agent-group') {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (!tab) throw new ShellError(ERR.TAB_GONE, 'The tab no longer exists.', { tabId: id });
+    const own = await tabs.isOwned(id);
+    const agentGroups = (await readSession()).groups ?? {};
+    // A tab in a group the person made, or a tab the agent did not open, is theirs.
+    const groupOk = tab.groupId < 0 ? own : Boolean(agentGroups[String(tab.groupId)]);
+    if (!groupOk) {
+      throw new ShellError(
+        ERR.NOT_OWNED,
+        `${name} only changes groups the agent created; this tab is in a group the person made or is not the agent's.`,
+        { tabId: id, groupId: tab.groupId >= 0 ? tab.groupId : null },
+      );
+    }
+  }
+}
+
 function leasedTool(name, fn) {
   return async (...args) => {
     const started = Date.now();
     try {
+      await applyGuards(name, args[0]);
       if (ACTION_TOOLS.has(name)) noteAgentInput();
       if (ACTION_TOOLS.has(name) && !RELEASE_TOOLS.has(name)) {
         const target = await tabs.getTarget().catch(() => null);
         if (target?.tabId) await releaseOrphan(target.tabId, `before ${name}`);
       }
-      return await fn(...args);
+      const result = await fn(...args);
+      // Keep the agent group this tab sits in from being swept as idle.
+      const used = Number.isFinite(result?.tabId) ? result.tabId : (await tabs.getTarget().catch(() => null))?.tabId;
+      if (used && ACTION_TOOLS.has(name)) groups.touchTab(used).catch(() => {});
+      return result;
     } catch (err) {
       await push({
         step: 'action',
@@ -2820,9 +3054,9 @@ async function withAction(tabId, fn) {
 
 globalThis.__agentShell = {
   // read / inspect
-  tabsList,
+  tabsList: leasedTool('tabs_list', tabsList),
   releaseTarget,
-  pageFrames,
+  pageFrames: leasedTool('page_frames', pageFrames),
   status,
   log: readLog,
   clearLog,
@@ -2863,7 +3097,7 @@ globalThis.__agentShell = {
   pageScreenshot: leasedTool('page_screenshot', pageScreenshot),
   pagePdf: leasedTool('page_pdf', pagePdf),
   pageClipboard: leasedTool('page_clipboard', pageClipboard),
-  groupUpdate,
+  groupUpdate: leasedTool('group_update', groupUpdate),
   // control
   pause,
   resume,

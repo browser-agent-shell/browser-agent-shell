@@ -35,7 +35,7 @@ test('G-Ownership 1: a tab the agent has no target on draws nothing', async (t) 
 
   // The fixture already pointed the agent at its own tab; move it elsewhere so the
   // "other" tab is definitely not the target either.
-  const tabs = await fx.call('tabsList');
+  const tabs = await fx.call('tabsList', { scope: 'all' });
   const bystander = tabs.tabs.find((tab) => tab.tabId !== fx.tabId);
   assert.ok(bystander, 'need a second tab for this gate');
 

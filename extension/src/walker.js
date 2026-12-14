@@ -1315,6 +1315,17 @@ export function hitTest({ x, y }) {
     id: el.id || null,
     // Never textContent: under the cursor may be a field a person is typing into.
     name: dom ? dom.accessibleName(el, 80) : (el.getAttribute?.('aria-label') || '').slice(0, 80),
+    // The control the point belongs to (a span inside a button is that button), so a
+    // click by coordinates can be classified like a click by ref.
+    control: (() => {
+      if (!dom) return null;
+      for (let n = el; n && n.nodeType === 1; n = n.parentElement ?? n.getRootNode?.()?.host ?? null) {
+        if (n.matches?.('button, input[type=submit], input[type=image], input[type=button], [role=button], a[href]')) {
+          return { tag: n.tagName.toLowerCase(), role: dom.roleOf(n), name: dom.accessibleName(n, 80), type: n.getAttribute('type') };
+        }
+      }
+      return null;
+    })(),
     box: { x: +box.x.toFixed(1), y: +box.y.toFixed(1), w: +box.width.toFixed(1), h: +box.height.toFixed(1) },
   };
 }

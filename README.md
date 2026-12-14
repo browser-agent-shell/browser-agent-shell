@@ -432,6 +432,7 @@ These are real and unfixed. They are listed here rather than discovered later.
 | --- | --- |
 | [`docs/first-run.md`](docs/first-run.md) | Checklist for the first real run |
 | [`docs/security-model.md`](docs/security-model.md) | Threat model and what is enforced where |
+| [`docs/privacy-policy.md`](docs/privacy-policy.md) | Privacy policy and terms of use (also in the panel footer) |
 | [`docs/stable-verification.md`](docs/stable-verification.md) | Measurements, including the failures |
 | [`docs/parity-with-claude-in-chrome.md`](docs/parity-with-claude-in-chrome.md) | Feature comparison |
 | [`docs/b3-diagnosis.md`](docs/b3-diagnosis.md) | Why DOM-level clicking fails on real sites |

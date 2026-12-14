@@ -185,7 +185,7 @@ test('G-Bridge: a tab opened long after the agent acted is not adopted', async (
   }
   assert.ok(opened, 'the page did not open a tab, so this gate proves nothing');
 
-  const listed = await fx.call('tabsList');
+  const listed = await fx.call('tabsList', { scope: 'all' });
   const row = listed.tabs.find((tab) => tab.tabId === opened.id);
   assert.equal(row?.owned, false, `a tab the person opened was adopted: ${JSON.stringify(row)}`);
 

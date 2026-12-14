@@ -295,17 +295,20 @@ function renderStatus() {
     // person opened is deliberately left in whatever group they put it in. Saying
     // "not in Agent group" for their tab is honest; saying "group 12" for it would
     // look like the agent had taken it over.
-    if (status.target.owned) {
-      els.group.textContent =
-        status.target.groupId >= 0 ? 'Agent group, opened by agent' : 'opened by agent, not grouped';
-    } else if (status.target.groupId >= 0) {
-      els.group.textContent = `your group, tab opened by you`;
+    const opener = status.target.owned ? 'opened by agent' : 'opened by you';
+    const grouped = status.target.groupId >= 0;
+    const name = status.target.groupTitle ? `"${status.target.groupTitle}"` : 'unnamed group';
+    if (!grouped) {
+      els.group.textContent = `not in a group, ${opener}`;
+    } else if (status.target.agentGroup) {
+      els.group.textContent = `agent group ${name}, ${opener}`;
     } else {
-      els.group.textContent = 'not in a group, tab opened by you';
+      els.group.textContent = `your group ${name}, ${opener}`;
     }
   } else {
+    // Nothing to describe: the row says why it is empty instead of a fact about no tab.
     els.target.textContent = 'No tab selected';
-    els.group.textContent = 'Not in a group';
+    els.group.textContent = 'None';
   }
 }
 
