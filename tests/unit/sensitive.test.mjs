@@ -72,3 +72,11 @@ test('sensitive predicate tolerates missing or empty facts', () => {
   }
   assert.equal(isSensitive({ tag: 'input', type: 'number' }), false);
 });
+
+test('a field named only by its visible <label> is judged by that label', () => {
+  for (const label of ['CVV', 'Card number', 'Mã OTP', 'Security code', 'Password']) {
+    const verdict = inspectSensitivity({ tag: 'input', type: 'text', name: 'f3', label });
+    assert.equal(verdict.sensitive, true, `label "${label}" should be sensitive`);
+  }
+  assert.equal(isSensitive({ tag: 'input', type: 'text', name: 'f3', label: 'First name' }), false);
+});

@@ -213,8 +213,11 @@ export const TOOLS = [
     title: 'Type text',
     description:
       'Type text into the element at ref. Password, one-time-code and payment fields are refused ' +
-      'with SENSITIVE_FIELD - the user types those, always. submit:true asks for a separate ' +
-      'confirmation. Typed text is never written to the audit log.',
+      'with SENSITIVE_FIELD - the user types those, always. The check runs again on the element that '
+      + 'has focus after the click; focus on a different element is refused with FOCUS_MISMATCH. '
+      + 'valueMatches reports whether the field holds the text afterwards. A person taking over stops '
+      + 'the typing (LEASE_LOST). submit:true asks for a separate confirmation when the policy says to. '
+      + 'Typed text is never written to the audit log.',
     annotations: ACT,
     inputSchema: {
       type: 'object',
@@ -222,7 +225,13 @@ export const TOOLS = [
         tabId: TAB_ID,
         ref: { type: 'string', minLength: 1, description: 'Element ref from page_snapshot.' },
         text: { type: 'string', description: 'Text to type.' },
-        submit: { type: 'boolean', default: false, description: 'Press Enter afterwards.' },
+        submit: {
+          type: 'boolean',
+          default: false,
+          description:
+            'Press Enter afterwards. submitted is true only with evidence (a submit event, a new '
+            + 'document or a URL change within 1 s); otherwise submitEvidence is "none".',
+        },
         perKey: { type: 'boolean', default: false, description: 'Dispatch a key per character.' },
         replace: {
           type: 'boolean',
@@ -241,8 +250,10 @@ export const TOOLS = [
     group: 'act',
     title: 'Press key',
     description:
-      'Press one named key (Enter, Tab, Escape, Backspace, Delete, Arrow*, space) with optional ' +
-      'modifiers, in the target tab.',
+      'Press one key with optional modifiers, in the target tab: any single character, or Enter, '
+      + 'Tab, Escape, Backspace, Delete, ArrowUp/Down/Left/Right, Home, End, PageUp, PageDown, Insert, '
+      + 'Space, F1-F12. Enter and Space type what they type (Enter submits a form and adds a newline). '
+      + 'With meta on macOS, a/c/v/x/z run select-all, copy, paste, cut and undo.',
     annotations: ACT,
     inputSchema: {
       type: 'object',

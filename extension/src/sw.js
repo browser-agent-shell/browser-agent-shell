@@ -20,7 +20,7 @@ import * as downloads from './downloads.js';
 import * as files from './files.js';
 import * as wait from './wait.js';
 import { findElements, pageText as readPageText } from './find.js';
-import { hitTarget, hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
+import { focusedField, hitTarget, hitTest, scrollApply, scrollSnapshot, selectAllInFocus, selectOption, setFormValue } from './walker.js';
 import { ERR, LABELS, PALETTE, ShellError, STORAGE } from './const.js';
 import * as dbg from './debugger.js';
 import * as grant from './grant.js';
@@ -498,6 +498,7 @@ async function pageUpload({ tabId, ref, selector = 'input[type="file"]', index =
   }
 
   const { id } = await action('page_upload', { tabId });
+  await holdLease('page_upload');
 
   if (ref) {
     return uploadThroughChooser({ id, ref, paths, started });
@@ -700,6 +701,7 @@ async function pageDropFiles({ tabId, ref, x, y, paths } = {}) {
   }
 
   const { id } = await action('page_drop_files', { tabId });
+  await holdLease('page_drop_files');
 
   let point;
   if (ref) {
@@ -784,6 +786,7 @@ async function pageDownload({ tabId, ref, x, y, timeoutMs = 20000 } = {}) {
   const timeout = Math.max(1000, Math.min(120000, Number(timeoutMs) || 20000));
 
   const { id } = await action('page_download', { tabId });
+  await holdLease('page_download');
 
   let point;
   if (ref) {
@@ -1215,6 +1218,7 @@ async function pageClipboard({ tabId, action: mode, text } = {}) {
   // `mode`, not `action`: the parameter would shadow the module's action() wrapper, and
   // that is how this failed the first time it ran.
   const { id } = await action('page_clipboard', { tabId, args: { action: mode } });
+  await holdLease('page_clipboard');
   const result =
     mode === 'read'
       ? await clipboard.readClipboard(dbg.sendCommand, id)
@@ -1417,20 +1421,27 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
     }
   }
 
+  // Click where the hit test found the field reachable (it may have scrolled it clear of
+  // a sticky header), not at the centre resolved before that.
+  const point =
+    hitCheck?.ok && hitCheck.reaches && Number.isFinite(hitCheck.x)
+      ? { x: hitCheck.x, y: hitCheck.y }
+      : { x: resolved.center.x, y: resolved.center.y };
   await showAt(id, {
-    x: resolved.center.x,
-    y: resolved.center.y,
+    x: point.x,
+    y: point.y,
     mode: 'glide',
     state: 'running',
     action: `Type ${text.length} char${text.length === 1 ? '' : 's'}${submit ? ' and submit' : ''}`,
   });
   await sleep(120);
   await agentWindow(id);
-  await showAt(id, { x: resolved.center.x, y: resolved.center.y, mode: 'immediate', pressed: true, holding: true });
+  await showAt(id, { x: point.x, y: point.y, mode: 'immediate', pressed: true, holding: true });
   let result;
   try {
     result = await withAction(id, async () => {
-      await input.click(id, { x: resolved.center.x, y: resolved.center.y });
+      await input.click(id, point);
+      await assertFocusIsTarget(id, ref);
       // `replace` selects what is already in the field before typing.
       //
       // Without it, insertText lands at the caret and the old value stays. Measured
@@ -1461,9 +1472,86 @@ async function pageType({ tabId, ref, text, submit = false, perKey = false, repl
     await cursor(id, { pressed: false, holding: false }).catch(() => {});
   }
   await cursor(id, { pressed: false });
-  if (submit) await input.key(id, { key: 'Enter' });
-  await logOk('page_type', { tabId: id, ref, length: text.length }, started, { submit });
-  return { ...result, submitted: Boolean(submit), target: { tag: resolved.tag, name: resolved.name } };
+  // Read back, so "typed" means the field holds the text, not that keys were sent.
+  const after = await refs.inject(id, focusedField, [{ ref, expectText: text, replace }]).catch(() => null);
+  let submitOutcome = null;
+  if (submit) submitOutcome = await pressEnterAndObserve(id);
+  await logOk('page_type', { tabId: id, ref, length: text.length }, started, { submit, submitted: submitOutcome?.submitted });
+  return {
+    ...result,
+    valueMatches: after?.ok ? after.valueMatches : null,
+    submitted: submitOutcome ? submitOutcome.submitted : false,
+    ...(submitOutcome ? { submitEvidence: submitOutcome.evidence, ...(submitOutcome.note ? { reason: 'no-effect', note: submitOutcome.note } : {}) } : {}),
+    target: { tag: resolved.tag, name: resolved.name },
+  };
+}
+
+/**
+ * Refuse to type unless focus landed on the field the agent named, and that field is
+ * not sensitive. The resolved element was checked before the click; this checks the
+ * element that will actually receive the keystrokes (a label, a wrapper or a page script
+ * can move focus somewhere else).
+ */
+async function assertFocusIsTarget(tabId, ref) {
+  const focus = await refs.inject(tabId, focusedField, [{ ref }]).catch(() => null);
+  if (!focus?.ok) {
+    throw new ShellError(
+      ERR.FOCUS_MISMATCH,
+      `Nothing took focus after clicking ref ${ref}, so nothing was typed. Use the ref of the input itself.`,
+      { tabId, ref },
+    );
+  }
+  const verdict = assertTypeable(focus.facts);
+  if (!verdict.ok) {
+    await push({ step: 'action', tool: 'page_type', outcome: 'refused', code: ERR.SENSITIVE, message: verdict.message, reasons: verdict.reasons });
+    throw new ShellError(ERR.SENSITIVE, `${verdict.message} Focus moved to it from ref ${ref}.`, { reasons: verdict.reasons, ref });
+  }
+  if (!focus.related || !focus.editable) {
+    const where = `<${focus.focused.tag}>${focus.focused.name ? ` "${focus.focused.name}"` : ''}`;
+    throw new ShellError(
+      ERR.FOCUS_MISMATCH,
+      focus.related
+        ? `Ref ${ref} took focus but is not editable (${where}), so nothing was typed. Use the ref of the text field.`
+        : `Clicking ref ${ref} put focus on ${where}, which is a different element, so nothing was typed.`,
+      { tabId, ref, focused: focus.focused },
+    );
+  }
+}
+
+/**
+ * Press Enter and report what it did, not that it was pressed.
+ *
+ * Evidence is a submit event, a new document, or a URL change within a second. A page
+ * that handles Enter in script without any of those may still have acted, so the
+ * absence of evidence is reported as such rather than as a failure.
+ */
+async function pressEnterAndObserve(tabId) {
+  const beforeDoc = await refs.currentDocumentId(tabId).catch(() => null);
+  const beforeUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? null;
+  await refs
+    .inject(tabId, () => {
+      globalThis.__casSubmitSeen = false;
+      document.addEventListener('submit', () => { globalThis.__casSubmitSeen = true; }, { capture: true, once: true });
+      return true;
+    }, [])
+    .catch(() => null);
+  await input.key(tabId, { key: 'Enter' });
+  const deadline = Date.now() + 1000;
+  while (Date.now() < deadline) {
+    await sleep(100);
+    const doc = await refs.currentDocumentId(tabId).catch(() => null);
+    if (doc && beforeDoc && doc !== beforeDoc) return { submitted: true, evidence: 'navigation' };
+    const url = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? null;
+    if (url && beforeUrl && url !== beforeUrl) return { submitted: true, evidence: 'url-change' };
+    const seen = await refs.inject(tabId, () => globalThis.__casSubmitSeen === true, []).catch(() => false);
+    if (seen) return { submitted: true, evidence: 'submit-event' };
+  }
+  return {
+    submitted: false,
+    evidence: 'none',
+    note: 'Enter was pressed, but no form submit, navigation or URL change followed within 1 s. ' +
+      'A page that handles Enter in script may still have acted: check the page.',
+  };
 }
 
 /**
@@ -2069,12 +2157,16 @@ async function pageMouseUp({ tabId, ref, x, y, button = 'left', modifiers = [] }
 async function pageMouseMove({ tabId, ref, x, y, steps = 12, durationMs = 140, modifiers = [] } = {}) {
   const started = Date.now();
   const { id } = await action('page_mouse_move', { tabId, args: { ref, x, y, steps } });
+  await holdLease('page_mouse_move');
   const { point } = await resolvePoint(id, { ref, x, y });
-  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', action: 'Move' });
+  const held = heldPress.get(id);
+  await showAt(id, { x: point.x, y: point.y, mode: 'glide', state: 'running', action: held ? 'Drag' : 'Move', ...(held ? { pressed: true, holding: true } : {}) });
   await agentWindow(id);
   const result = await withAction(id, () =>
     input.mouseMove(id, { x: point.x, y: point.y, steps, durationMs, modifiers }),
   );
+  // A held press moves with the pointer, so a later mouse_up releases where it now is.
+  if (held) heldPress.set(id, { ...held, x: point.x, y: point.y });
   await logOk('page_mouse_move', { tabId: id }, started);
   return result;
 }
@@ -2638,7 +2730,8 @@ chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: true }).catch(() 
 // Tools that legitimately keep a press alive or release it themselves. Everything
 // else that *dispatches input* must let go of an orphaned press first - but read
 // tools must not: asking where the cursor is should not cancel a hold.
-const RELEASE_TOOLS = new Set(['page_mouse_up', 'page_drag', 'page_batch', 'page_mouse_down']);
+// page_mouse_move is here so a press can be carried: down, move, up is a drag.
+const RELEASE_TOOLS = new Set(['page_mouse_up', 'page_drag', 'page_batch', 'page_mouse_down', 'page_mouse_move']);
 const ACTION_TOOLS = new Set([
   'page_click',
   'page_type',
@@ -2653,8 +2746,10 @@ const ACTION_TOOLS = new Set([
   'page_select',
   'page_drop_files',
   'page_download',
-  'page_wait_for',
 ]);
+// page_wait_for is deliberately not an action: it dispatches nothing, so it must not
+// release a held press (mouse_down, wait for the drop zone, mouse_up) or mark a tab the
+// person opens during the wait as the agent's.
 
 /**
  * When the agent last dispatched input. Used only to decide whether a newly

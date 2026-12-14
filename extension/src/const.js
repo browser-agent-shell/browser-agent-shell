@@ -55,6 +55,7 @@ export const ERR = {
   NOT_OWNED: 'TAB_NOT_OWNED',
   STALE_REF: 'STALE_REF',
   BAD_ARGS: 'BAD_ARGS',
+  FOCUS_MISMATCH: 'FOCUS_MISMATCH',
 };
 
 export class ShellError extends Error {

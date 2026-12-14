@@ -881,6 +881,123 @@ export async function scrollApply({ before, x, y, deltaX = 0, deltaY = 0 } = {})
  *
  * Self-contained, because executeScript drops module scope.
  */
+/**
+ * What actually has focus, and whether it belongs to the ref the agent named.
+ *
+ * Typing goes wherever focus is after the click, not to the element that was resolved.
+ * Measured: a ref to <label for="pw"> passed the sensitive check (the label is not a
+ * field), the click moved focus to the password input, and the text went into it. So the
+ * check runs again on the element that will receive the keystrokes.
+ *
+ * Self-contained, because executeScript drops module scope.
+ */
+export function focusedField({ ref, expectText = null, replace = false } = {}) {
+  // The deepest focused element: through open shadow roots and same-origin frames.
+  let active = document.activeElement;
+  for (let i = 0; i < 20 && active; i++) {
+    if (active.shadowRoot?.activeElement) {
+      active = active.shadowRoot.activeElement;
+      continue;
+    }
+    if (active.tagName === 'IFRAME' || active.tagName === 'FRAME') {
+      let inner = null;
+      try {
+        inner = active.contentDocument?.activeElement ?? null;
+      } catch {
+        inner = null;
+      }
+      if (inner && inner !== active.contentDocument.body) {
+        active = inner;
+        continue;
+      }
+    }
+    break;
+  }
+  if (!active || active === document.body || active === document.documentElement) {
+    return { ok: false, reason: 'nothing-focused' };
+  }
+
+  const tag = active.tagName.toLowerCase();
+  const editable = ['input', 'textarea'].includes(tag) || active.isContentEditable || active.getAttribute('role') === 'textbox';
+  let webkitTextSecurity = null;
+  let fontFamily = null;
+  try {
+    const cs = (active.ownerDocument?.defaultView ?? window).getComputedStyle(active);
+    webkitTextSecurity = cs.getPropertyValue('-webkit-text-security') || null;
+    fontFamily = cs.fontFamily || null;
+  } catch {
+    /* detached */
+  }
+  const facts = {
+    tag,
+    type: active.getAttribute('type'),
+    autocomplete: active.getAttribute('autocomplete'),
+    name: active.getAttribute('name'),
+    id: active.id || null,
+    placeholder: active.getAttribute('placeholder'),
+    ariaLabel: active.getAttribute('aria-label'),
+    inputMode: active.getAttribute('inputmode'),
+    label: globalThis.__casDom ? globalThis.__casDom.fieldLabel(active) : null,
+    contentEditable: Boolean(active.isContentEditable),
+    webkitTextSecurity,
+    fontFamily,
+    hasValue: typeof active.value === 'string' && active.value.length > 0,
+  };
+
+  // Does the focused element belong to the ref? It may be the element itself, inside
+  // it, the control of the label it names, or in the same editor (a rich-text editor
+  // moves focus to an inner node it owns).
+  const held = globalThis.__agentShellRefs?.byRef?.get(ref);
+  const target = held?.deref?.() ?? null;
+  const containsComposed = (outer, node) => {
+    for (let n = node; n; ) {
+      if (n === outer) return true;
+      if (n.parentNode) n = n.parentNode;
+      else if (n.host) n = n.host;
+      else {
+        let frame = null;
+        try {
+          frame = n.defaultView?.frameElement ?? null;
+        } catch {
+          frame = null;
+        }
+        n = frame;
+      }
+    }
+    return false;
+  };
+  const editorRoot = (el) => {
+    let root = null;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      if (n.isContentEditable) root = n;
+    }
+    return root;
+  };
+  let related = false;
+  if (target) {
+    related =
+      containsComposed(target, active) ||
+      (target.tagName === 'LABEL' && target.control === active) ||
+      (editorRoot(active) !== null && editorRoot(active) === editorRoot(target));
+  }
+
+  let valueMatches = null;
+  if (typeof expectText === 'string') {
+    const current = typeof active.value === 'string' ? active.value : (active.textContent ?? '');
+    valueMatches = replace ? current === expectText : current.includes(expectText);
+  }
+
+  return {
+    ok: true,
+    related,
+    editable,
+    facts,
+    // A name for the error message: labels only, never the content.
+    focused: { tag, name: (active.getAttribute('aria-label') || active.getAttribute('placeholder') || facts.label || '').slice(0, 80) },
+    valueMatches,
+  };
+}
+
 export function selectAllInFocus() {
   const el = document.activeElement;
   if (!el) return { ok: false, reason: 'nothing-focused' };
