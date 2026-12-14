@@ -100,7 +100,10 @@ test('a signed request succeeds and the proof is verifiable client-side', async 
   const proof = res.headers['x-cas-proof'];
   assert.match(proof, /^[0-9a-f]{64}$/);
   assert.equal(pairing.verifyProof(nonce, proof), true);
-  assert.equal(pairing.verifyProof(nonce, `${proof.slice(0, -1)}0`), false);
+  // Flip the last hex digit to a different one (replacing it with a fixed '0' was a
+  // no-op one run in sixteen).
+  const tampered = `${proof.slice(0, -1)}${proof.endsWith('0') ? '1' : '0'}`;
+  assert.equal(pairing.verifyProof(nonce, tampered), false);
   assert.equal(pairing.verifyProof('another-nonce', proof), false);
 });
 
