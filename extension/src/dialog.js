@@ -165,6 +165,13 @@ export function onOpening(tabId, params) {
   // default (dismiss) and the intent stays armed for the dialog it was meant for.
   const intent = armedFor && armedFor.kind === kind ? armedFor : null;
   // Fire the answer immediately - no await, no queue.
+  if (!intent) {
+    // Nothing armed: dismiss it ourselves rather than wait for Chrome to. Chrome
+    // dismisses alert and confirm on its own while the debugger is attached, but a
+    // "Leave site?" dialog can be left for the debugger to answer, which freezes the
+    // page with its navigation spinning and every script injection pending.
+    answerNow(tabId, { accept: false }).catch(() => {});
+  }
   const answerPromise = intent
     ? answerNow(tabId, {
         accept: intent.accept,
@@ -189,6 +196,11 @@ export function onOpening(tabId, params) {
       await push({ step: 'dialog-auto-dismissed', tabId, kind, message: entry.message.slice(0, 200) });
       return { answered: false, accept: false };
     });
+}
+
+/** The dialogs Chrome or we answered on this tab since `since` (ms epoch). */
+export function answeredSince(tabId, since) {
+  return (history.get(tabId) ?? []).filter((e) => e.at >= since);
 }
 
 export function onClosed(tabId) {

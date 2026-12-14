@@ -2040,7 +2040,21 @@ async function pageNavigate({ tabId, url, back = false, forward = false, reload 
   else if (forward) await chrome.tabs.goForward(id);
   else if (reload) await chrome.tabs.reload(id);
   else await chrome.tabs.update(id, { url });
-  await refs.invalidate(id);
+  // Best effort, and bounded: a page held by a dialog never answers an injection.
+  await Promise.race([refs.invalidate(id), sleep(2000)]);
+  // A page with unsaved work asks "Leave site?". Unarmed, that is answered "stay",
+  // so the navigation did not happen and saying ok would be false.
+  if (!reload) await sleep(150);
+  const leave = dialog.answeredSince(id, started).find((e) => e.kind === 'beforeunload');
+  if (leave && leave.answer !== 'accepted') {
+    throw new ShellError(
+      ERR.NAV_CANCELLED,
+      'The page asked before leaving, usually because it has unsaved changes, and stayed. ' +
+        'Save first, or to leave anyway call page_dialog {action:"arm", kind:"beforeunload", accept:true} ' +
+        'and navigate again.',
+      { tabId: id },
+    );
+  }
   // History can land anywhere. Say so when it landed on an origin the agent may not
   // drive, so the next action's refusal is not a surprise.
   let landed = null;

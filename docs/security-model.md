@@ -216,6 +216,15 @@ event handler. With nothing armed, the page gets Chrome's default â€” dismiss â€
 `page_dialog status` reports the auto-dismissal so the agent can see that its confirm did not
 happen. Verified in `tests/e2e/dialog.spec.mjs`.
 
+The extension sends that dismissal itself instead of relying on Chrome. A "Leave site?"
+(`beforeunload`) dialog is not always dismissed by Chrome while the debugger is attached: on a
+CMS page with unsaved edits it stayed open, froze the page with its navigation spinning, and
+held every later tool call. Unarmed, the page now stays where it is and `page_navigate` fails with
+`NAVIGATION_CANCELLED`, so unsaved work is never thrown away without the agent arming
+`page_dialog` for `beforeunload` first. Separately, the extension stops waiting for any tool call
+at the daemon's deadline (`TOOL_STUCK`) and takes the next job, so one stuck call cannot stop the
+bridge. Verified in `tests/e2e/tool-fixes.spec.mjs`.
+
 ## Known gaps
 
 - `keydown` and `wheel` from the agent versus a person are **not distinguished by

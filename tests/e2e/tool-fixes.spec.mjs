@@ -75,6 +75,43 @@ test('G-Fix dialog: arming a confirm answers the confirm only', async (t) => {
   assert.notEqual(after.armed?.kind, 'beforeunload');
 });
 
+const LEAVE_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>editor</title></head><body>
+<input id="f" aria-label="Title" style="position:absolute;left:100px;top:100px;width:220px">
+<script>addEventListener('beforeunload', (e) => { e.preventDefault(); e.returnValue = ''; });</script>
+</body></html>`;
+
+test('G-Fix navigate: a page with unsaved changes stays, says so, and the bridge keeps working', async (t) => {
+  const fx = await fixture({ html: LEAVE_PAGE, viewport: { width: 900, height: 600 } });
+  t.after(() => fx.close());
+  // A listener that never answers: the dialog stays open until something answers it,
+  // which is what a real browser did with the debugger attached.
+  const seen = [];
+  fx.page.on('dialog', (d) => seen.push(d.type()));
+  const field = (await fx.call('pageSnapshot', { tabId: fx.tabId })).outline.find((i) => i.name === 'Title');
+  await fx.call('pageType', { tabId: fx.tabId, ref: field.ref, text: 'unsaved' });
+
+  const call = fx.call('pageNavigate', { tabId: fx.tabId, url: `${fx.url}?next` }).then(
+    (v) => ({ v }),
+    (e) => ({ e: String(e?.message ?? e) }),
+  );
+  const outcome = await Promise.race([call, new Promise((r) => setTimeout(() => r({ hung: true }), 10_000))]);
+  assert.ok(!outcome.hung, 'page_navigate hung on the leave dialog');
+  assert.deepEqual(seen, ['beforeunload'], 'the page did ask before leaving');
+  assert.match(outcome.e ?? '', /NAVIGATION_CANCELLED/, `navigate must say it did not leave: ${JSON.stringify(outcome)}`);
+  assert.equal(new URL(fx.page.url()).search, '', 'the page stayed');
+  assert.equal(await fx.page.evaluate(() => document.getElementById('f').value), 'unsaved', 'the edit survived');
+
+  // The page is not frozen, and the next tool runs.
+  const text = await fx.call('pageGetText', { tabId: fx.tabId });
+  assert.ok(text, 'a read after the cancelled navigation runs');
+
+  // Armed, the same navigation leaves.
+  await fx.call('pageDialog', { tabId: fx.tabId, action: 'arm', kind: 'beforeunload', accept: true });
+  const left = await fx.call('pageNavigate', { tabId: fx.tabId, url: `${fx.url}?next` });
+  assert.equal(left.ok, true);
+  await fx.page.waitForURL(/\?next$/, { timeout: 5000 });
+});
+
 const WAIT_PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>wait</title></head><body>
 <div id="spin">Loading</div>
 <div id="modal" style="position:fixed;inset:20px;background:#fff;border:1px solid">Modal</div>
