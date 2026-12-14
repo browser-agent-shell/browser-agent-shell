@@ -1928,16 +1928,26 @@ async function pageDrag({ tabId, points, stepDelayMs = 9 } = {}) {
   await holdLease('page_drag');
 
   // A press on a draggable element starts an HTML5 drag, which needs the drag path.
-  const startsHtml5 = await refs
-    .inject(id, ({ x, y }) => {
-      const dom = globalThis.__casDom;
-      let el = dom?.elementFromPointDeep ? dom.elementFromPointDeep(document, x, y) : document.elementFromPoint(x, y);
-      for (; el && el.nodeType === 1; el = el.parentElement ?? el.getRootNode?.()?.host ?? null) {
-        if (el.draggable && el.getAttribute('draggable') === 'true') return true;
-      }
-      return false;
-    }, [{ x: points[0].x, y: points[0].y }])
-    .catch(() => false);
+  // One CDP evaluation, not a script injection: the check runs before the press, and
+  // a drag that starts late is a drag a person can mistake for idle.
+  const probe = await dbg
+    .sendCommand(id, 'Runtime.evaluate', {
+      expression: `(() => {
+        let el = document.elementFromPoint(${Number(points[0].x)}, ${Number(points[0].y)});
+        while (el && el.shadowRoot) {
+          const inner = el.shadowRoot.elementFromPoint(${Number(points[0].x)}, ${Number(points[0].y)});
+          if (!inner || inner === el) break;
+          el = inner;
+        }
+        for (; el && el.nodeType === 1; el = el.parentElement || (el.getRootNode && el.getRootNode().host) || null) {
+          if (el.getAttribute('draggable') === 'true') return true;
+        }
+        return false;
+      })()`,
+      returnByValue: true,
+    })
+    .catch(() => null);
+  const startsHtml5 = probe?.result?.value === true;
 
   const result = await withAction(id, () =>
     input.drag(id, points, {
