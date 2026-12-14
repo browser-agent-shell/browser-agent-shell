@@ -96,7 +96,7 @@ test('G-Presence 3: a screenshot shows the page, never the overlay', async (t) =
   const before = await fx.call('overlay.probe', fx.tabId);
   assert.equal(before.visible, true, 'precondition: the overlay is visible');
 
-  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId });
+  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId, format: 'png' });
   assert.ok(shot?.dataBase64, `no screenshot data: ${JSON.stringify(Object.keys(shot ?? {}))}`);
   const png = decodePng(shot.dataBase64);
 
@@ -144,7 +144,7 @@ test('G-Presence 3: a screenshot shows the page, never the overlay', async (t) =
 
 test('G-Presence 4: the veil bands do not stack on each other', async (t) => {
   const fx = await setup(t);
-  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId });
+  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId, format: 'png' });
 
   // The screenshot is taken through the product, which hides the overlay. So read
   // the veil's own paint from a raw capture instead.

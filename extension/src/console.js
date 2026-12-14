@@ -57,17 +57,38 @@ function describe(arg) {
       return '[unserialisable]';
     }
   }
-  if (arg.description) return arg.description;
+  // The preview first: for an object, `description` is just "Object" or "Array(3)".
   if (arg.preview?.properties) {
-    return `{${arg.preview.properties.map((p) => `${p.name}: ${p.value}`).join(', ')}}`;
+    const body = arg.preview.properties.map((p) => (arg.preview.subtype === 'array' ? p.value : `${p.name}: ${p.value}`)).join(', ');
+    const more = arg.preview.overflow ? ', …' : '';
+    return arg.preview.subtype === 'array' ? `[${body}${more}]` : `{${body}${more}}`;
   }
+  if (arg.description) return arg.description;
   return arg.type ?? '';
+}
+
+/** Apply console format specifiers (%s %d %i %f %o %O %c) the way DevTools shows them. */
+function formatArgs(args) {
+  if (!args.length || args[0]?.type !== 'string' || !/%[sdifoOc]/.test(args[0].value)) {
+    return args.map(describe).filter(Boolean).join(' ');
+  }
+  const rest = args.slice(1);
+  let i = 0;
+  const head = args[0].value.replace(/%([sdifoOc])/g, (match, spec) => {
+    if (i >= rest.length) return match;
+    const arg = rest[i++];
+    if (spec === 'c') return ''; // CSS styling: no text
+    if (spec === 'd' || spec === 'i') return String(Math.trunc(Number(arg?.value ?? arg?.description)));
+    if (spec === 'f') return String(Number(arg?.value ?? arg?.description));
+    return describe(arg);
+  });
+  return [head, ...rest.slice(i).map(describe)].filter(Boolean).join(' ');
 }
 
 export function noteConsole(tabId, params) {
   const rawLevel = String(params?.type ?? 'log').toLowerCase();
   const level = LEVELS.has(rawLevel) ? rawLevel : 'log';
-  const text = (params?.args ?? []).map(describe).filter(Boolean).join(' ');
+  const text = formatArgs(params?.args ?? []);
   if (!text) return;
   push(tabId, {
     level,

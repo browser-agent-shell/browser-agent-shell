@@ -251,3 +251,26 @@ test('the validator enforces the draft-07 subset the schemas use', () => {
   assert.match(validate(schema, { count: 2, extra: true }).join(' '), /unknown property/);
   assert.match(validate(schema, {}).join(' '), /count: required/);
 });
+
+test('every inputSchema uses only keywords the validator knows', () => {
+  const allowed = new Set(['type', 'properties', 'required', 'additionalProperties', 'oneOf', 'description']);
+  for (const tool of TOOLS) {
+    for (const key of Object.keys(tool.inputSchema)) {
+      assert.ok(allowed.has(key), `${tool.name}: unexpected top-level schema key "${key}"`);
+    }
+  }
+});
+
+test('schema defaults match the code: page_snapshot walks for 2500 ms', () => {
+  const snapshot = TOOLS.find((t) => t.name === 'page_snapshot');
+  assert.equal(snapshot.inputSchema.properties.budgetMs.default, 2500);
+});
+
+test('update_plan touches only the panel; repeatable setters say they are idempotent', () => {
+  const plan = TOOLS.find((t) => t.name === 'update_plan');
+  assert.equal(plan.annotations.openWorldHint, false);
+  assert.equal(plan.inputSchema.properties.steps.items.properties.title.maxLength, 120);
+  for (const name of ['tabs_focus', 'zoom', 'resize_window', 'group_update', 'update_plan']) {
+    assert.equal(TOOLS.find((t) => t.name === name).annotations.idempotentHint, true, name);
+  }
+});

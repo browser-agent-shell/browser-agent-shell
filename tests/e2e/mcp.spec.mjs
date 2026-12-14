@@ -24,6 +24,8 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>
 #q{position:absolute;left:120px;top:300px;width:220px;padding:4px}</style></head>
 <body><h1>mcp page</h1><button id="b">Press me</button>
 <input id="q" name="q" placeholder="Search">
+<select id="size" aria-label="Size"><option value="s">Small</option><option value="m" selected>Medium</option></select>
+<button id="off" disabled>Unavailable</button>
 <script>window.__clicks=0;document.getElementById('b').addEventListener('click',()=>window.__clicks++)</script>
 </body></html>`;
 
@@ -422,4 +424,29 @@ test('MCP: the panel Pause reaches the daemon, so a wedged extension still canno
     arguments: { tabId, ref: button.ref },
   });
   assert.equal(after.result?.isError, undefined, `after Resume the action should work: ${JSON.stringify(after)}`);
+});
+
+test('MCP: page_screenshot is image content, with no base64 in the text', async (t) => {
+  const { daemon } = await setup(t);
+  const res = await daemon.request('tools/call', { name: 'page_screenshot', arguments: {} });
+  assert.equal(res.result?.isError, undefined, `page_screenshot failed: ${JSON.stringify(res).slice(0, 300)}`);
+  const [image, meta] = res.result.content;
+  assert.equal(image.type, 'image');
+  assert.equal(image.mimeType, 'image/jpeg');
+  assert.ok(image.data.length > 1000, 'the image carries data');
+  assert.equal(meta.type, 'text');
+  assert.ok(!/[A-Za-z0-9+/]{200,}/.test(meta.text), 'no long base64 run in the text block');
+  const facts = JSON.parse(meta.text);
+  assert.ok(facts.pixelWidth > 0 && facts.cssWidth > 0 && facts.pixelsPerCssPixel > 0, meta.text);
+
+  const png = await daemon.request('tools/call', { name: 'page_screenshot', arguments: { format: 'png' } });
+  assert.equal(png.result.content[0].mimeType, 'image/png');
+});
+
+test('MCP: the snapshot shows select options, the selected one, and disabled controls', async (t) => {
+  const { daemon } = await setup(t);
+  const res = await daemon.request('tools/call', { name: 'page_snapshot', arguments: {} });
+  const snap = JSON.parse(res.result.content[0].text);
+  assert.match(snap.envelope, /options=\["s\|Small","m\|Medium\*"\]/, snap.envelope);
+  assert.match(snap.envelope, /"Unavailable" \(disabled\)/, snap.envelope);
 });

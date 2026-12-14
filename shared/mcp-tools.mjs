@@ -1,7 +1,7 @@
 // MCP tool surface - the single source of truth for what an agent can ask for.
 //
 // Design rules that the schemas (not prose) enforce:
-//   * 27 tools, named by intent, never by CDP method (README §6).
+//   * tools are named by intent, never by CDP method (README §6).
 //   * `page_click` takes exactly one of `ref` or `{x, y}`; `oneOf` makes a call
 //     with both fail before it reaches Chrome.
 //   * no tool has a `mode` parameter and no tool may mount, hide or move the
@@ -49,13 +49,17 @@ const GROUP_COLORS = {
 const READ = Object.freeze({ readOnlyHint: true, destructiveHint: false, openWorldHint: true });
 const ACT = Object.freeze({ readOnlyHint: false, destructiveHint: false, openWorldHint: true });
 const DESTRUCTIVE = Object.freeze({ readOnlyHint: false, destructiveHint: true, openWorldHint: true });
+// Repeating the call leaves the same state (focus a tab, set a zoom level, a size, a group name).
+const ACT_IDEMPOTENT = Object.freeze({ ...ACT, idempotentHint: true });
+// Writes only to the side panel: no page, no network.
+const PANEL_ONLY = Object.freeze({ readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false });
 
 /** Exactly one of the given required-key sets matches - used for ref xor point. */
 function exactlyOne(...branches) {
   return { oneOf: branches };
 }
 
-/** The 27 tools. Order is the order tools/list returns them in. */
+/** Every tool. Order is the order tools/list returns them in. */
 export const TOOLS = [
   // ── read ──────────────────────────────────────────────────────────────────
   {
@@ -86,7 +90,7 @@ export const TOOLS = [
           type: 'integer',
           minimum: 1,
           maximum: 30000,
-          default: 1500,
+          default: 2500,
           description: 'Time budget for the walk. The page is never allowed to hang the agent.',
         },
         maxNodes: {
@@ -106,13 +110,7 @@ export const TOOLS = [
             'and snapshot again - Canva nests controls ~45 levels down, deeper than the default.',
         },
       },
-      maxNodes: {
-          type: 'integer',
-          minimum: 1,
-          maximum: 200000,
-          description: 'Stop the walk after this many DOM nodes. When it stops early the result says so.',
-        },
-        additionalProperties: false,
+      additionalProperties: false,
     },
   },
   {
@@ -120,8 +118,9 @@ export const TOOLS = [
     group: 'read',
     title: 'Screenshot tab',
     description:
-      'Capture the visible part of the tab, or the box of one ref. Returns image data; the ' +
-      'screenshot is never written to the audit log.',
+      'Capture the visible part of the tab, or the box of one ref. Returns an image (MCP image '
+      + 'content, JPEG by default) plus its size in CSS and image pixels: a point in the image maps to '
+      + 'a click at pixel / pixelsPerCssPixel. The screenshot is never written to the audit log.',
     annotations: READ,
     inputSchema: {
       type: 'object',
@@ -129,6 +128,20 @@ export const TOOLS = [
         tabId: TAB_ID,
         ref: { type: 'string', minLength: 1, description: 'Element ref from page_snapshot.' },
         scale: { type: 'number', minimum: 0.1, maximum: 4, default: 1 },
+        format: {
+          type: 'string',
+          enum: ['jpeg', 'png'],
+          default: 'jpeg',
+          description: 'jpeg is a fraction of the size; png for exact pixels or very small text.',
+        },
+        quality: { type: 'integer', minimum: 1, maximum: 100, default: 80, description: 'JPEG quality.' },
+        maxWidth: {
+          type: 'integer',
+          minimum: 100,
+          maximum: 8000,
+          default: 1600,
+          description: 'Largest image width in pixels; the scale is lowered to fit, and the result says so.',
+        },
         fullPage: {
           type: 'boolean',
           default: false,
@@ -349,7 +362,8 @@ export const TOOLS = [
           description: 'Also return elements that are currently invisible.',
         },
       },
-      anyOf: [{ required: ['query'] }, { required: ['role'] }],
+      // "query or role" is checked by the worker: a top-level anyOf is not in the
+      // validator's subset, and some clients reject it.
       additionalProperties: false,
     },
   },
@@ -877,7 +891,7 @@ export const TOOLS = [
     description:
       'Show your plan in the side panel. Display only - it does not change what you are allowed ' +
       'to do. Use it so the person can see intent before the actions and compare it with the log.',
-    annotations: READ,
+    annotations: PANEL_ONLY,
     inputSchema: {
       type: 'object',
       properties: {
@@ -887,7 +901,7 @@ export const TOOLS = [
           items: {
             type: 'object',
             properties: {
-              title: { type: 'string' },
+              title: { type: 'string', minLength: 1, maxLength: 120 },
               status: { type: 'string', enum: ['pending', 'active', 'done', 'skipped'] },
             },
             required: ['title'],
@@ -906,7 +920,7 @@ export const TOOLS = [
     description:
       'Resize the window holding the target tab. Size only: the position is never changed, because ' +
       'moving the person window is not part of resizing it.',
-    annotations: ACT,
+    annotations: ACT_IDEMPOTENT,
     inputSchema: {
       type: 'object',
       properties: {
@@ -923,7 +937,7 @@ export const TOOLS = [
     group: 'act',
     title: 'Set page zoom',
     description: 'Set the page zoom level for the target tab (0.25 to 5).',
-    annotations: ACT,
+    annotations: ACT_IDEMPOTENT,
     inputSchema: {
       type: 'object',
       properties: {
@@ -963,7 +977,7 @@ export const TOOLS = [
       'Bring a tab to the front and raise its window, so the person can watch what the agent does '
       + 'there. This is the only way a tab becomes the front one: no other tool activates a tab,'
       + ' so working on a background tab never moves the person\u2019s viewport by accident.',
-    annotations: ACT,
+    annotations: ACT_IDEMPOTENT,
     inputSchema: {
       type: 'object',
       properties: {
@@ -1000,7 +1014,7 @@ export const TOOLS = [
     description:
       'Create the agent tab group for the target tab or update its title, colour and collapsed ' +
       'state. The group is how the user sees which tabs the agent is driving.',
-    annotations: ACT,
+    annotations: ACT_IDEMPOTENT,
     inputSchema: {
       type: 'object',
       properties: {

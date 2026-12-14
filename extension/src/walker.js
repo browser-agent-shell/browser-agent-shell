@@ -399,6 +399,10 @@ export function snapshotPage({ budgetMs = 2500, maxNodes = 50000, maxDepth = 90,
           hidden: !vis.visible,
           disabled: Boolean(child.disabled || child.getAttribute?.('aria-disabled') === 'true'),
         };
+        // UI state the agent needs to act correctly, not field content.
+        if (child.type === 'checkbox' || child.type === 'radio') item.checked = Boolean(child.checked);
+        else if (child.getAttribute?.('aria-checked')) item.checked = child.getAttribute('aria-checked') === 'true';
+        if (child.getAttribute?.('aria-expanded')) item.expanded = child.getAttribute('aria-expanded') === 'true';
         if (facts) item.form = facts;
         if (child.tagName === 'A') item.href = truncate(child.getAttribute('href'), 200);
         // A select is only usable if the agent can see what it may choose. The options

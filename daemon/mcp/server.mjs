@@ -14,6 +14,9 @@
 //   * page_snapshot text is wrapped with shared/envelope.mjs before it reaches
 //     the model: page text is data, never instruction.
 
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -48,8 +51,26 @@ export function wrapSnapshotResult(result) {
   const { outline = [], title = '', ...rest } = result;
   const lines = [`title: ${JSON.stringify(title)}`];
   for (const item of Array.isArray(outline) ? outline : []) {
-    const bits = [`[${item.ref}]`, item.role ?? item.tag ?? 'element'];
+    // [-] marks an item with no ref (text): there is nothing to act on.
+    const bits = [`[${item.ref ?? '-'}]`, item.role ?? item.tag ?? 'element'];
     if (item.name) bits.push(JSON.stringify(item.name));
+    if (item.disabled) bits.push('(disabled)');
+    if (item.checked === true) bits.push('(checked)');
+    else if (item.checked === false) bits.push('(unchecked)');
+    if (item.expanded === true) bits.push('(expanded)');
+    else if (item.expanded === false) bits.push('(collapsed)');
+    if (item.form?.hasValue) bits.push('(has a value)');
+    if (item.href) bits.push(`href=${JSON.stringify(item.href)}`);
+    if (Array.isArray(item.options) && item.options.length) {
+      // Values and labels a page_select can use; * marks the selected one, which is
+      // what the page shows, the same kind of state as a checked box.
+      const opts = item.options.map((o) => {
+        const text = o.label && o.label !== o.value ? `${o.value}|${o.label}` : String(o.value ?? o.label);
+        return `${text}${o.selected ? '*' : ''}${o.disabled ? ' (disabled)' : ''}`;
+      });
+      bits.push(`options=${JSON.stringify(opts)}${item.optionsTruncated ? ' (more not listed)' : ''}`);
+      if (item.multiple) bits.push('(multiple)');
+    }
     if (item.sensitive) bits.push('(sensitive: the agent must not type here)');
     if (item.hidden) bits.push('(hidden)');
     lines.push(bits.join(' '));
@@ -86,7 +107,9 @@ export function wrapFindResult(result) {
   }
   const { results = [], ...rest } = result;
   const lines = results.map(
-    (r) => `[${r.ref}] ${r.role ?? 'element'} ${JSON.stringify(r.name ?? '')} (matched: ${r.matchedBy})`,
+    (r) =>
+      `[${r.ref}] ${r.role ?? 'element'} ${JSON.stringify(r.name ?? '')} (matched: ${r.matchedBy})` +
+      `${r.hidden ? ' (hidden)' : ''}${r.sensitive ? ' (sensitive: the agent must not type here)' : ''}`,
   );
   return {
     ...rest,
@@ -114,13 +137,125 @@ export function wrapConsoleResult(result) {
     return { envelope: wrapUntrusted(String(result ?? '')), note: noteForAgent() };
   }
   const { entries = [], ...rest } = result;
-  const lines = entries.map((e) => `[${e.level}]${e.uncaught ? ' (uncaught)' : ''} ${e.text}`);
+  const first = entries.reduce((min, e) => (Number.isFinite(e.at) && e.at < min ? e.at : min), Infinity);
+  const lines = entries.map((e) => {
+    const when = Number.isFinite(e.at) && Number.isFinite(first) ? ` +${e.at - first}ms` : '';
+    const where = e.url ? ` (${e.url}${Number.isFinite(e.line) ? `:${e.line}` : ''})` : '';
+    return `[${e.level}]${e.uncaught ? ' (uncaught)' : ''}${when} ${e.text}${where}`;
+  });
   return {
     ...rest,
     entryCount: entries.length,
     envelope: wrapUntrusted(lines.join('\n') || '(console is empty)'),
     note: noteForAgent(),
   };
+}
+
+/**
+ * Page-controlled strings in results that are otherwise structural. Each path names
+ * where a page (or a page's author) decides the text: a <title>, an element's name,
+ * a frame URL. They are moved into one untrusted envelope and replaced in place by
+ * a pointer, so no page text reaches the model outside an envelope.
+ *
+ * `[]` walks an array. Paths are per tool; a tool absent here returns no page text
+ * outside the specialised wrappers above.
+ */
+export const PAGE_STRING_FIELDS = Object.freeze({
+  tabs_list: ['tabs[].title', 'tabs[].groupTitle'],
+  tabs_focus: ['title'],
+  tabs_create: ['title'],
+  page_wait_for: ['title', 'url', 'matched.saw'],
+  page_cursor_position: ['under.name', 'under.id', 'target.name'],
+  page_frames: ['frames[].url', 'frames[].name'],
+  page_navigate: ['title'],
+  group_update: ['title'],
+});
+
+/** Move the strings at `paths` into an envelope; returns a copy of `result`. */
+export function wrapPageStrings(result, paths, { source = null } = {}) {
+  if (!result || typeof result !== 'object' || !paths?.length) return result;
+  const copy = structuredClone(result);
+  const lines = [];
+  const visit = (node, parts, label) => {
+    if (!node || typeof node !== 'object' || parts.length === 0) return;
+    const [head, ...rest] = parts;
+    const isArray = head.endsWith('[]');
+    const key = isArray ? head.slice(0, -2) : head;
+    if (isArray) {
+      const list = node[key];
+      if (!Array.isArray(list)) return;
+      list.forEach((item, i) => {
+        if (rest.length === 0) return;
+        visit(item, rest, `${label}${key}[${i}].`);
+      });
+      return;
+    }
+    if (rest.length > 0) {
+      visit(node[key], rest, `${label}${key}.`);
+      return;
+    }
+    if (typeof node[key] === 'string' && node[key].length > 0) {
+      const n = lines.length + 1;
+      lines.push(`#${n} ${label}${key}: ${JSON.stringify(node[key])}`);
+      node[key] = `[page text #${n}, in envelope]`;
+    }
+  };
+  for (const p of paths) visit(copy, p.split('.'), '');
+  if (lines.length === 0) return copy;
+  return { ...copy, envelope: wrapUntrusted(lines.join('\n'), { source }), note: noteForAgent() };
+}
+
+// Above this, a PDF is written to a private temp file instead of inlined.
+export const PDF_INLINE_MAX_BYTES = 4 * 1024 * 1024;
+
+/**
+ * MCP content for a successful result. Images are image content and PDFs are resource
+ * content: base64 inside a text block is unreadable to the model and can be hundreds
+ * of thousands of tokens.
+ */
+export function contentFor(name, result) {
+  if (name === 'page_screenshot' && result && typeof result.dataBase64 === 'string') {
+    const { dataBase64, mimeType = 'image/png', ...meta } = result;
+    return [
+      { type: 'image', data: dataBase64, mimeType },
+      { type: 'text', text: JSON.stringify({ ...meta, mimeType }) },
+    ];
+  }
+  if (name === 'page_pdf' && result && typeof result.dataBase64 === 'string') {
+    const { dataBase64, ...meta } = result;
+    const bytes = Buffer.from(dataBase64, 'base64');
+    if (bytes.length <= PDF_INLINE_MAX_BYTES) {
+      return [
+        {
+          type: 'resource',
+          resource: { uri: `browser-agent-shell://pdf/${crypto.randomUUID()}.pdf`, mimeType: 'application/pdf', blob: dataBase64 },
+        },
+        { type: 'text', text: JSON.stringify(meta) },
+      ];
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'browser-agent-shell-pdf-'));
+    const file = path.join(dir, 'page.pdf');
+    fs.writeFileSync(file, bytes, { mode: 0o600 });
+    return [{ type: 'text', text: JSON.stringify({ ...meta, savedTo: file, note: 'Too large to inline; written to a private temp file.' }) }];
+  }
+  let payload = result;
+  if (name === 'page_snapshot') {
+    payload = wrapSnapshotResult(result);
+  } else if (name === 'page_find') {
+    // Element names are page text.
+    payload = wrapFindResult(result);
+  } else if (name === 'page_get_text') {
+    payload = wrapTextResult(result);
+  } else if (name === 'page_clipboard') {
+    // Clipboard text is page data: the person's clipboard can carry instructions as
+    // easily as a reset code, so it goes inside the envelope like page text.
+    payload = result?.action === 'read' ? wrapTextResult(result) : result;
+  } else if (name === 'page_console') {
+    payload = wrapConsoleResult(result);
+  } else if (PAGE_STRING_FIELDS[name]) {
+    payload = wrapPageStrings(result, PAGE_STRING_FIELDS[name]);
+  }
+  return [{ type: 'text', text: JSON.stringify(payload) }];
 }
 
 /**
@@ -189,22 +324,7 @@ export function createMcpServer({
         isError: true,
       });
     }
-    let payload = outcome.result;
-    if (name === 'page_snapshot') {
-      payload = wrapSnapshotResult(outcome.result);
-    } else if (name === 'page_find') {
-      // Element names are page text.
-      payload = wrapFindResult(outcome.result);
-    } else if (name === 'page_get_text') {
-      payload = wrapTextResult(outcome.result);
-    } else if (name === 'page_clipboard') {
-      // Clipboard text is page data: the person's clipboard can carry instructions as
-      // easily as a reset code, so it goes inside the envelope like page text.
-      payload = outcome.result?.action === 'read' ? wrapTextResult(outcome.result) : outcome.result;
-    } else if (name === 'page_console') {
-      payload = wrapConsoleResult(outcome.result);
-    }
-    return reply(id, { content: [{ type: 'text', text: JSON.stringify(payload) }] });
+    return reply(id, { content: contentFor(name, outcome.result) });
   }
 
   async function handleMessage(message) {

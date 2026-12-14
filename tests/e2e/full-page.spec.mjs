@@ -16,6 +16,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { launchWithExtension, startServer, swCall } from './_harness.mjs';
+import { decodePng } from './_png.mjs';
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>capture page</title>
 <style>body{margin:0;font:14px system-ui}
@@ -76,4 +77,32 @@ test('G-FullPage: captures the whole document, and refuses what it cannot do', a
   );
 
   console.log('G-FullPage:', JSON.stringify({ viewport: viewport.pixelHeight, full: tall.pixelHeight }));
+});
+
+test('G-ShotScrolled: a ref screenshot on a scrolled page shows that element', async (t) => {
+  const html = `<!doctype html><html><head><style>body{margin:0}
+    #blue{position:absolute;left:20px;top:40px;width:120px;height:60px;background:#0000ff}
+    #red{position:absolute;left:20px;top:1000px;width:120px;height:60px;background:#ff0000}
+    #pad{height:3000px}</style></head><body><div id="pad"></div>
+    <button id="blue" aria-label="Blue"></button><button id="red" aria-label="Red"></button></body></html>`;
+  const server = await startServer(html);
+  const env = await launchWithExtension();
+  t.after(async () => { await env.close(); await server.close(); });
+  if (!env.sw) assert.fail(`extension did not load: ${env.extensionLoadError}`);
+  const page = await env.newPage(server.url);
+  const tabId = await env.sw.evaluate(async (origin) => {
+    const tabs = await chrome.tabs.query({});
+    return tabs.find((tb) => (tb.url ?? '').startsWith(origin))?.id ?? null;
+  }, server.origin);
+  await swCall(env.sw, 'grant', server.origin);
+  await swCall(env.sw, 'tabsSelect', tabId);
+
+  await page.evaluate(() => window.scrollTo(0, 950));
+  const snap = await swCall(env.sw, 'pageSnapshot', { tabId });
+  const red = snap.outline.find((i) => i.name === 'Red');
+  assert.ok(red?.ref, 'the red button has a ref');
+  const shot = await swCall(env.sw, 'pageScreenshot', { tabId, ref: red.ref, format: 'png' });
+  const png = decodePng(shot.dataBase64);
+  const px = png.at(Math.floor(png.width / 2), Math.floor(png.height / 2));
+  assert.ok(px.r > 200 && px.g < 60 && px.b < 60, `the middle pixel is red: ${JSON.stringify(px)}`);
 });

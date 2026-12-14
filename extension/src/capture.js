@@ -58,14 +58,68 @@ async function suppressOverlay(tabId, hidden) {
   }
 }
 
-export async function capture(tabId, { clip, format = 'png', scale = 1 } = {}) {
-  const params = { format, fromSurface: true, captureBeyondViewport: Boolean(clip) };
-  if (clip) {
-    if (clip.width <= 0 || clip.height <= 0) {
-      throw new ShellError(ERR.BAD_ARGS, 'clip must have positive width and height');
-    }
-    params.clip = { x: clip.x, y: clip.y, width: clip.width, height: clip.height, scale };
+/**
+ * Viewport facts from the browser: the scroll offset (CSS px), the viewport size (CSS
+ * px) and the device pixel ratio. The ratio is measured, not assumed: the deprecated
+ * device-pixel visualViewport divided by the CSS one.
+ */
+async function viewportMetrics(tabId) {
+  const m = await sendCommand(tabId, 'Page.getLayoutMetrics').catch(() => null);
+  const css = m?.cssVisualViewport ?? null;
+  const device = m?.visualViewport ?? null;
+  const dpr = css?.clientWidth && device?.clientWidth ? device.clientWidth / css.clientWidth : 1;
+  return {
+    pageX: css?.pageX ?? 0,
+    pageY: css?.pageY ?? 0,
+    width: css?.clientWidth ?? null,
+    height: css?.clientHeight ?? null,
+    dpr: Number.isFinite(dpr) && dpr > 0 ? dpr : 1,
+  };
+}
+
+/**
+ * @param clip      CSS pixels relative to the viewport (getBoundingClientRect), or
+ *                  relative to the document when `documentCoords` is set.
+ * @param format    'jpeg' (default: a fraction of the size, which matters because the
+ *                  image goes to a model) or 'png' (exact pixels).
+ * @param maxWidth  cap on the output width in pixels; the scale is lowered to fit.
+ *
+ * Every capture uses a clip in document coordinates. Page.captureScreenshot reads a
+ * clip that way, so a viewport rect used as-is pointed at the wrong region once the
+ * page was scrolled (measured: scrolled 950 px, the ref of a red box came back blue).
+ */
+export async function capture(
+  tabId,
+  { clip, format = 'jpeg', quality = 80, scale = 1, maxWidth = 1600, documentCoords = false } = {},
+) {
+  if (format !== 'png' && format !== 'jpeg') {
+    throw new ShellError(ERR.BAD_ARGS, `format must be png or jpeg; got ${JSON.stringify(format)}.`);
   }
+  const vp = await viewportMetrics(tabId);
+  const region = clip ?? { x: 0, y: 0, width: vp.width, height: vp.height };
+  if (!region.width || !region.height || region.width <= 0 || region.height <= 0) {
+    throw new ShellError(ERR.BAD_ARGS, 'clip must have positive width and height');
+  }
+  let effectiveScale = scale;
+  if (maxWidth && region.width * effectiveScale * vp.dpr > maxWidth) {
+    effectiveScale = maxWidth / (region.width * vp.dpr);
+  }
+  const docX = documentCoords ? region.x : region.x + vp.pageX;
+  const docY = documentCoords ? region.y : region.y + vp.pageY;
+  const insideViewport =
+    !documentCoords &&
+    region.x >= 0 &&
+    region.y >= 0 &&
+    vp.width !== null &&
+    region.x + region.width <= vp.width + 1 &&
+    region.y + region.height <= vp.height + 1;
+  const params = {
+    format,
+    fromSurface: true,
+    captureBeyondViewport: !insideViewport,
+    clip: { x: docX, y: docY, width: region.width, height: region.height, scale: effectiveScale },
+  };
+  if (format === 'jpeg') params.quality = Math.max(1, Math.min(100, Math.round(quality)));
   let shot;
   await suppressOverlay(tabId, true);
   try {
@@ -74,17 +128,24 @@ export async function capture(tabId, { clip, format = 'png', scale = 1 } = {}) {
     await suppressOverlay(tabId, false);
   }
   if (!shot?.data) throw new ShellError(ERR.ATTACH_FAILED, 'screenshot returned no data');
-  const size = pngSize(shot.data);
-  const cssWidth = clip ? Math.round(clip.width * scale) : null;
-  const cssHeight = clip ? Math.round(clip.height * scale) : null;
+  // PNG: the pixel size comes from the header, not from arithmetic. JPEG has no
+  // fixed-offset header, so it is computed from the same numbers Chrome used.
+  const size = format === 'png' ? pngSize(shot.data) : null;
+  const pixelWidth = size?.width ?? Math.round(region.width * effectiveScale * vp.dpr);
+  const pixelHeight = size?.height ?? Math.round(region.height * effectiveScale * vp.dpr);
   return {
     dataBase64: shot.data,
-    cssWidth,
-    cssHeight,
-    pixelWidth: size?.width ?? cssWidth,
-    pixelHeight: size?.height ?? cssHeight,
-    dpr: size && cssWidth ? +(size.width / cssWidth).toFixed(3) : 1,
-    scale,
+    mimeType: format === 'png' ? 'image/png' : 'image/jpeg',
+    cssWidth: Math.round(region.width),
+    cssHeight: Math.round(region.height),
+    pixelWidth,
+    pixelHeight,
+    // Pixels per CSS pixel in this image, so a point in the image maps back to a click:
+    // css = pixel / pixelsPerCssPixel.
+    pixelsPerCssPixel: +(pixelWidth / region.width).toFixed(3),
+    dpr: +vp.dpr.toFixed(3),
+    scale: +effectiveScale.toFixed(3),
+    ...(effectiveScale < scale ? { downscaledTo: maxWidth } : {}),
   };
 }
 
@@ -100,7 +161,10 @@ export async function capture(tabId, { clip, format = 'png', scale = 1 } = {}) {
  * screenshot, it is a way to exhaust memory, and the answer should name the measurement
  * instead of the browser dying. Measured in the gate: 26000px is refused with the number.
  */
-export async function captureFullPage(tabId, { scale = 1, maxHeight = 20000, maxPixels = 100_000_000 } = {}) {
+export async function captureFullPage(
+  tabId,
+  { scale = 1, maxHeight = 20000, maxPixels = 100_000_000, format = 'jpeg', quality = 80, maxWidth = 1600 } = {},
+) {
   const metrics = await sendCommand(tabId, 'Page.getLayoutMetrics');
   const size = metrics?.cssContentSize ?? metrics?.contentSize ?? null;
   if (!size?.width || !size?.height) {
@@ -127,7 +191,7 @@ export async function captureFullPage(tabId, { scale = 1, maxHeight = 20000, max
     );
   }
 
-  const shot = await capture(tabId, { clip: { x: 0, y: 0, width, height }, scale });
+  const shot = await capture(tabId, { clip: { x: 0, y: 0, width, height }, scale, format, quality, maxWidth, documentCoords: true });
   return { ...shot, fullPage: true, contentHeight: height, contentWidth: width };
 }
 
@@ -165,7 +229,7 @@ export async function capturePdf(tabId, { paperFormat = 'A4', landscape = false,
 }
 
 /** Screenshot the element that a ref points at, using its own bounding box. */
-export async function captureElement(tabId, expression, { scale = 1 } = {}) {
+export async function captureElement(tabId, expression, { scale = 1, format = 'png' } = {}) {
   const box = await sendCommand(tabId, 'Runtime.evaluate', {
     expression,
     returnByValue: true,
@@ -175,5 +239,5 @@ export async function captureElement(tabId, expression, { scale = 1 } = {}) {
   if (!rect || !rect.width || !rect.height) {
     throw new ShellError(ERR.BAD_ARGS, 'element has no layout box to capture');
   }
-  return capture(tabId, { clip: rect, scale });
+  return capture(tabId, { clip: rect, scale, format });
 }

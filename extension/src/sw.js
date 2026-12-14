@@ -29,7 +29,7 @@ import * as input from './input.js';
 import * as lease from './lease.js';
 import { push, read as readLog, clear as clearLog } from './log.js';
 import * as refs from './refs.js';
-import { assertTypeable } from './sensitive.js';
+import { assertTypeable, inspectSensitivity } from './sensitive.js';
 import * as tabs from './tabs.js';
 import * as bridge from './bridge-client.mjs';
 import * as commands from './commands.js';
@@ -1153,7 +1153,7 @@ async function pageSnapshot({ tabId, budgetMs, maxDepth, maxNodes } = {}) {
   return snap;
 }
 
-async function pageScreenshot({ tabId, ref, scale = 1, fullPage = false } = {}) {
+async function pageScreenshot({ tabId, ref, scale = 1, fullPage = false, format = 'jpeg', quality = 80, maxWidth = 1600 } = {}) {
   const started = Date.now();
   const { id } = await action('page_screenshot', { tabId, args: { ref, fullPage } });
 
@@ -1164,7 +1164,7 @@ async function pageScreenshot({ tabId, ref, scale = 1, fullPage = false } = {}) 
   }
 
   if (fullPage) {
-    const shot = await captureFullPage(id, { scale });
+    const shot = await captureFullPage(id, { scale, format, quality, maxWidth });
     await logOk('page_screenshot', { tabId: id, ref: null }, started, { fullPage: true, height: shot.contentHeight });
     return shot;
   }
@@ -1174,7 +1174,7 @@ async function pageScreenshot({ tabId, ref, scale = 1, fullPage = false } = {}) 
     const resolved = await refs.resolve(id, ref);
     clip = { x: resolved.box.x, y: resolved.box.y, width: resolved.box.w, height: resolved.box.h };
   }
-  const shot = await capture(id, { clip, scale });
+  const shot = await capture(id, { clip, scale, format, quality, maxWidth });
   await logOk('page_screenshot', { tabId: id, ref }, started);
   return shot;
 }
@@ -1880,8 +1880,9 @@ async function pageNavigate({ tabId, url, back = false, forward = false, reload 
 /** Find elements by name or role, without a full snapshot. */
 async function pageFind({ tabId, query, role, limit = 20, includeHidden = false } = {}) {
   const started = Date.now();
+  if (typeof query === 'string') query = query.trim() || undefined;
   if (!query && !role) {
-    throw new ShellError(ERR.BAD_ARGS, 'page_find needs a query or a role');
+    throw new ShellError(ERR.BAD_ARGS, 'page_find needs a query (not just spaces) or a role');
   }
   const { id } = await action('page_find', { tabId, args: { query, role } });
   const doc = await refs.currentDocumentId(id);
@@ -1898,7 +1899,11 @@ async function pageFind({ tabId, query, role, limit = 20, includeHidden = false 
     matchedBy: result.matchedBy,
     total: result.total,
   });
-  return { tabId: id, documentId: doc, ...result };
+  // Same predicate as the snapshot, so a field find returns is flagged the same way.
+  const results = (result.results ?? []).map(({ form, ...r }) =>
+    form && inspectSensitivity(form).sensitive ? { ...r, sensitive: true } : r,
+  );
+  return { tabId: id, documentId: doc, ...result, results };
 }
 
 /** Readable page text; never reads field values. */

@@ -67,7 +67,7 @@ test('G-Trusted: 100 dispatches are all isTrusted, and no drag move carries butt
   );
 
   // Screenshot: the returned size must match the clip that was asked for.
-  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId, ref: button.ref });
+  const shot = await fx.call('pageScreenshot', { tabId: fx.tabId, ref: button.ref, format: 'png' });
   assert.ok(shot.dataBase64.length > 100, 'screenshot returned data');
   assert.equal(shot.cssWidth, Math.round(button.box.w), 'CSS width matches the element box');
   assert.equal(shot.cssHeight, Math.round(button.box.h), 'CSS height matches the element box');
