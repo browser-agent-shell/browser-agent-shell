@@ -118,7 +118,9 @@ async function signedFetch(method, pathname, body, extraHeaders = {}) {
 
   const raw = body === undefined ? '' : JSON.stringify(body);
   const ts = now();
-  const signature = await hmacHex(`${nonce}.${ts}.${method}.${pathname}.${await sha256Hex(raw)}`);
+  // The daemon verifies the path without its query string, so sign it that way.
+  const signedPath = pathname.split('?')[0];
+  const signature = await hmacHex(`${nonce}.${ts}.${method}.${signedPath}.${await sha256Hex(raw)}`);
 
   const res = await fetch(`${baseUrl()}${pathname}`, {
     method,
@@ -244,7 +246,8 @@ async function runJob(job) {
 export async function pollOnce() {
   // The pause state rides on every poll, so the daemon re-learns it after a restart.
   const paused = isPaused();
-  const { status: code, body } = await signedFetch('GET', '/jobs', undefined, { 'x-cas-paused': paused ? '1' : '0' });
+  // Without `wait` the daemon answers at once and the loop spins at full speed.
+  const { status: code, body } = await signedFetch('GET', `/jobs?wait=${config.waitMs}`, undefined, { 'x-cas-paused': paused ? '1' : '0' });
   if (code === 204 || !body?.job) return { job: null };
   const job = body.job;
   // Tell the daemon the job is starting, so a later RESULT_TIMEOUT can say it ran.
@@ -416,6 +419,9 @@ export async function start() {
   if (!secretBytes) await configure({});
   if (!secretBytes) throw new Error('cannot start the bridge without a secret');
   running = true;
+  // An MV3 worker can be killed mid-poll; the alarm re-arms the loop. Created once:
+  // Chrome persists alarms to disk, so re-creating it per poll means constant writes.
+  await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 }).catch(() => {});
   loopPromise = (async () => {
     let failures = 0;
     while (running) {
@@ -423,8 +429,9 @@ export async function start() {
         await pollOnce();
         failures = 0;
         health = { state: 'ok', detail: null, lastOkAt: now(), lastAttemptAt: now(), hostError: health.hostError };
-        // An MV3 worker can be killed while this awaits; the alarm re-arms it.
-        await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 }).catch(() => {});
+        // A pending fetch does not reset the worker's 30 s idle timer; an extension
+        // API call does. This one is cheap and writes nothing.
+        await chrome.runtime.getPlatformInfo().catch(() => {});
       } catch (err) {
         failures += 1;
         const message = String(err?.message ?? err);
